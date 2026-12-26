@@ -264,13 +264,14 @@ func GenerateDockerfile(detected DetectedProject, port int, startCmd string) (st
 			extraEnv = "ENV NEXT_TELEMETRY_DISABLED=1\nENV HOSTNAME=0.0.0.0\n"
 		}
 		return fmt.Sprintf(`FROM node:20-alpine
+RUN addgroup -S app && adduser -S app -G app -u 10001 && mkdir -p /app /home/app && chown -R 10001:10001 /app /home/app
 WORKDIR /app
-COPY package*.json ./
-%s
-COPY . .
-%s%sRUN addgroup -S app && adduser -S app -G app -u 10001 && chown -R app:app /app
+ENV HOME=/home/app
 USER 10001:10001
-ENV PORT=%d
+COPY --chown=10001:10001 package*.json ./
+%s
+COPY --chown=10001:10001 . .
+%s%sENV PORT=%d
 ENV NODE_ENV=production
 EXPOSE %d
 CMD ["sh", "-c", %q]

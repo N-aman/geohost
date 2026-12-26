@@ -68,10 +68,13 @@ func TestDetectProjectAndGenerateDockerfile(t *testing.T) {
 	if strings.Contains(df, "2>/dev/null") {
 		t.Fatalf("generated Dockerfile must not swallow npm errors:\n%s", df)
 	}
-	for _, want := range []string{"npm ci --no-audit --no-fund", "NEXT_TELEMETRY_DISABLED=1", "HOSTNAME=0.0.0.0", "RUN npm run build", "USER 10001:10001"} {
+	for _, want := range []string{"npm ci --no-audit --no-fund", "NEXT_TELEMETRY_DISABLED=1", "HOSTNAME=0.0.0.0", "RUN npm run build", "USER 10001:10001", "COPY --chown=10001:10001"} {
 		if !strings.Contains(df, want) {
 			t.Fatalf("generated nextjs Dockerfile missing %q:\n%s", want, df)
 		}
+	}
+	if strings.Contains(df, "chown -R app:app /app") {
+		t.Fatalf("generated nextjs Dockerfile must not run slow recursive chown after npm install:\n%s", df)
 	}
 	if strings.Contains(df, "--omit=dev") {
 		t.Fatalf("nextjs build Dockerfile must include devDependencies:\n%s", df)
