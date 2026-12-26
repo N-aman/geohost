@@ -531,12 +531,42 @@ func (d *DB) RejectApprovedProject(projectID int64, reason string) error {
 	return nil
 }
 
-// DeleteProject permanently removes a rejected or suspended project from the database.
+// DeleteProject permanently removes a rejected or suspended project from the database
+// while detaching (preserving) its security audit_log entries so FK constraints never fail.
 func (d *DB) DeleteProject(projectID int64) error {
-	res, err := d.conn.Exec(
-		`DELETE FROM projects WHERE id = ? AND status IN ('rejected', 'suspended')`,
-		projectID,
-	)
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return fmt.Errorf("starting delete transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var status string
+	if err := tx.QueryRow(`SELECT status FROM projects WHERE id = ?`, projectID).Scan(&status); err != nil {
+		return fmt.Errorf("only rejected or suspended projects can be deleted")
+	}
+	if status != "rejected" && status != "suspended" {
+		return fmt.Errorf("only rejected or suspended projects can be deleted")
+	}
+
+	// Preserve audit trail while releasing FK reference before deleting project
+	if _, err := tx.Exec(`UPDATE audit_log SET project_id = NULL WHERE project_id = ?`, projectID); err != nil {
+		return fmt.Errorf("detaching audit log rows: %w", err)
+	}
+
+	// Remove dependent records explicitly in case legacy DB tables lacked ON DELETE CASCADE
+	for _, q := range []string{
+		`DELETE FROM pageviews WHERE project_id = ?`,
+		`DELETE FROM daily_stats WHERE project_id = ?`,
+		`DELETE FROM deployments WHERE project_id = ?`,
+		`DELETE FROM project_env_vars WHERE project_id = ?`,
+		`DELETE FROM custom_domains WHERE project_id = ?`,
+		`DELETE FROM project_services WHERE project_id = ?`,
+		`DELETE FROM project_backups WHERE project_id = ?`,
+	} {
+		_, _ = tx.Exec(q, projectID)
+	}
+
+	res, err := tx.Exec(`DELETE FROM projects WHERE id = ? AND status IN ('rejected', 'suspended')`, projectID)
 	if err != nil {
 		return fmt.Errorf("deleting project: %w", err)
 	}
@@ -544,7 +574,7 @@ func (d *DB) DeleteProject(projectID int64) error {
 	if err != nil || n == 0 {
 		return fmt.Errorf("only rejected or suspended projects can be deleted")
 	}
-	return nil
+	return tx.Commit()
 }
 
 // GetProject fetches a project by ID regardless of status.

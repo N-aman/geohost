@@ -429,14 +429,33 @@ func (d *DB) SetProjectActiveRelease(projectID, deploymentID int64, releasePath,
 	return tx.Commit()
 }
 
-// DeleteProjectByOwner allows an owner (or admin) to permanently delete their project regardless of status.
+// DeleteProjectByOwner allows an owner (or admin) to permanently delete their project regardless of status
+// while preserving audit_log rows (setting project_id = NULL) and cleaning dependent tables.
 func (d *DB) DeleteProjectForce(projectID int64) error {
-	_, err := d.conn.Exec(`DELETE FROM audit_log WHERE project_id = ?`, projectID)
+	tx, err := d.conn.Begin()
 	if err != nil {
 		return err
 	}
-	_, err = d.conn.Exec(`DELETE FROM projects WHERE id = ?`, projectID)
-	return err
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`UPDATE audit_log SET project_id = NULL WHERE project_id = ?`, projectID); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM pageviews WHERE project_id = ?`,
+		`DELETE FROM daily_stats WHERE project_id = ?`,
+		`DELETE FROM deployments WHERE project_id = ?`,
+		`DELETE FROM project_env_vars WHERE project_id = ?`,
+		`DELETE FROM custom_domains WHERE project_id = ?`,
+		`DELETE FROM project_services WHERE project_id = ?`,
+		`DELETE FROM project_backups WHERE project_id = ?`,
+	} {
+		_, _ = tx.Exec(q, projectID)
+	}
+	if _, err := tx.Exec(`DELETE FROM projects WHERE id = ?`, projectID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AllocateFreePort chooses the next unused loopback port inside [start, end].

@@ -89,18 +89,24 @@ func TestProjectLifecycle(t *testing.T) {
 		t.Errorf("expected approved, got %s", p.Status)
 	}
 
-	// 6. Reject approved project
+	// 6. Reject approved project + attach audit log & dependent rows before purge
 	if err := db.RejectApprovedProject(pid, "policy violation"); err != nil {
 		t.Fatalf("RejectApprovedProject failed: %v", err)
 	}
+	db.RecordAuditLog(&pid, "admin.reject", &userID, "policy violation")
+	_, _ = db.CreateDeployment(Deployment{ProjectID: pid, Source: "zip", Status: "rejected"})
 	p, _ = db.GetProjectByID(pid)
 	if p.Status != "rejected" {
 		t.Errorf("expected rejected, got %s", p.Status)
 	}
 
-	// 7. Delete rejected project
+	// 7. Delete rejected project (must succeed without FK constraint error and preserve audit row)
 	if err := db.DeleteProject(pid); err != nil {
 		t.Fatalf("DeleteProject failed: %v", err)
+	}
+	logs, err := db.ListAuditLogs(10)
+	if err != nil || len(logs) == 0 || logs[0].ProjectID != nil {
+		t.Fatalf("expected audit log preserved with nil project_id, got %+v err=%v", logs, err)
 	}
 	p, _ = db.GetProjectByID(pid)
 	if p != nil {
