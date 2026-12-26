@@ -7,8 +7,10 @@
 package edgeproxy
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"math/rand"
 	"net/http"
@@ -30,6 +32,8 @@ type Proxy struct {
 	Runtime *runtime.Manager
 	Breaker *breaker.Manager
 	Tunnels *runtime.TunnelHub
+	Errors  *ErrorRing
+	Assets  *AssetCache
 
 	wakeMu  sync.Mutex
 	waking  map[int64]*wakeCall
@@ -47,6 +51,8 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 		Runtime: rt,
 		Breaker: brk,
 		Tunnels: tunnels,
+		Errors:  NewErrorRing(),
+		Assets:  NewAssetCache(),
 		waking:  make(map[int64]*wakeCall),
 		baseDom: strings.ToLower(strings.TrimSpace(baseDomain)),
 	}
@@ -61,10 +67,19 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 
 type countingWriter struct {
 	http.ResponseWriter
-	bytes int64
+	bytes  int64
+	status int
+}
+
+func (cw *countingWriter) WriteHeader(code int) {
+	cw.status = code
+	cw.ResponseWriter.WriteHeader(code)
 }
 
 func (cw *countingWriter) Write(p []byte) (int, error) {
+	if cw.status == 0 {
+		cw.status = http.StatusOK
+	}
 	n, err := cw.ResponseWriter.Write(p)
 	atomic.AddInt64(&cw.bytes, int64(n))
 	return n, err
@@ -188,7 +203,30 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 6. Reverse proxy with exact egress byte metering
+	// 6. Edge Asset Cache HIT check for immutable GET assets (bypasses gVisor/container)
+	cacheKey := ""
+	if r.Method == http.MethodGet && p.Assets != nil && IsCacheableAsset(r.URL.Path, "") {
+		cacheKey = fmt.Sprintf("%d:%s", projectID, r.URL.Path)
+		if item, ok := p.Assets.Get(cacheKey); ok {
+			if item.contentType != "" {
+				w.Header().Set("Content-Type", item.contentType)
+			}
+			if item.cacheControl != "" {
+				w.Header().Set("Cache-Control", item.cacheControl)
+			}
+			if item.etag != "" {
+				w.Header().Set("ETag", item.etag)
+			}
+			w.Header().Set("X-GeoHost-Track", track)
+			w.Header().Set("X-GeoHost-Edge-Cache", "HIT")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(item.body)
+			return
+		}
+	}
+
+	// 7. Reverse proxy with exact egress byte metering, asset caching, and 4xx/5xx error ring
+	reqStart := time.Now()
 	cw := &countingWriter{ResponseWriter: w}
 	rp := httputil.NewSingleHostReverseProxy(targetURL)
 	origDirector := rp.Director
@@ -200,16 +238,48 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	rp.ModifyResponse = func(resp *http.Response) error {
 		resp.Header.Set("X-GeoHost-Track", track)
+		if r.Method == http.MethodGet && resp.StatusCode == http.StatusOK && p.Assets != nil &&
+			resp.Header.Get("Content-Encoding") == "" &&
+			IsCacheableAsset(r.URL.Path, resp.Header.Get("Cache-Control")) &&
+			resp.ContentLength > 0 && resp.ContentLength <= maxEdgeCacheEntryBytes {
+			body, err := io.ReadAll(io.LimitReader(resp.Body, maxEdgeCacheEntryBytes+1))
+			_ = resp.Body.Close()
+			if err == nil && len(body) <= maxEdgeCacheEntryBytes {
+				key := cacheKey
+				if key == "" {
+					key = fmt.Sprintf("%d:%s", projectID, r.URL.Path)
+				}
+				p.Assets.Set(key, body, resp.Header.Get("Content-Type"), resp.Header.Get("Cache-Control"), resp.Header.Get("ETag"))
+				resp.Header.Set("X-GeoHost-Edge-Cache", "MISS")
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(body))
+			resp.ContentLength = int64(len(body))
+		}
 		return nil
 	}
 	rp.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
+		cw.status = http.StatusBadGateway
 		http.Error(rw, "upstream unreachable: "+proxyErr.Error(), http.StatusBadGateway)
 	}
 	rp.ServeHTTP(cw, r)
 
+	// Record anonymized 4xx/5xx error metadata in per-project ring buffer
+	sent := atomic.LoadInt64(&cw.bytes)
+	if p.Errors != nil && cw.status >= 400 {
+		p.Errors.Record(projectID, ErrorEvent{
+			Timestamp: time.Now().UTC(),
+			Method:    r.Method,
+			Path:      sanitizeRequestPath(r.URL),
+			Status:    cw.status,
+			LatencyMS: time.Since(reqStart).Milliseconds(),
+			Bytes:     sent,
+			Track:     track,
+			UserAgent: r.Header.Get("User-Agent"),
+		})
+	}
+
 	// Record egress bytes after response finishes
 	if p.Breaker != nil {
-		sent := atomic.LoadInt64(&cw.bytes)
 		if sent > 0 {
 			tripped, total := p.Breaker.RecordEgress(projectID, sent, pol)
 			if tripped {

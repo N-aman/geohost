@@ -191,3 +191,28 @@ func (m *Manager) SnapshotPostgres(ctx context.Context, projectID int64, contain
 	}
 	return outPath, info.Size(), nil
 }
+
+// RestorePostgres restores a previously captured pg_dump SQL file into the project's
+// private PostgreSQL sidecar container. Callers must validate sqlPath stays inside backupDir.
+func (m *Manager) RestorePostgres(ctx context.Context, containerID, dbName, sqlPath string) error {
+	if !m.caps.DockerAvailable || containerID == "" {
+		return fmt.Errorf("postgres container unavailable")
+	}
+	if dbName == "" {
+		dbName = "app"
+	}
+	inFile, err := os.Open(sqlPath)
+	if err != nil {
+		return fmt.Errorf("opening backup file: %w", err)
+	}
+	defer inFile.Close()
+
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "docker", "exec", "-i", containerID, "psql", "-v", "ON_ERROR_STOP=1", "-U", "geohost", dbName)
+	cmd.Stdin = inFile
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("psql restore failed: %s (%w)", strings.TrimSpace(stderr.String()), err)
+	}
+	return nil
+}

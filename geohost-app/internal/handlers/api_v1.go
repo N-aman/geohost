@@ -19,6 +19,7 @@ import (
 	gecrypto "geohost/internal/crypto"
 	"geohost/internal/db"
 	"geohost/internal/deploy"
+	"geohost/internal/edgeproxy"
 	"geohost/internal/gitclone"
 	ghclient "geohost/internal/github"
 	"geohost/internal/redact"
@@ -35,9 +36,11 @@ type APIv1Deps struct {
 	Deployer *deploy.Manager
 	Runtime  *runtime.Manager
 	GitHub   *ghclient.Client
-	Breaker  *breaker.Manager
-	Tunnels  *runtime.TunnelHub
-	Debug    *runtime.DebugShellManager
+	Breaker    *breaker.Manager
+	Tunnels    *runtime.TunnelHub
+	Debug      *runtime.DebugShellManager
+	EdgeErrors *edgeproxy.ErrorRing
+	EdgeAssets *edgeproxy.AssetCache
 }
 
 // HealthzHandler reports service health.
@@ -678,7 +681,8 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 				return
 			}
 			var req struct {
-				DeploymentID int64 `json:"deployment_id"`
+				DeploymentID    int64 `json:"deployment_id"`
+				RestoreBackupID int64 `json:"restore_backup_id"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeploymentID <= 0 {
 				WriteJSONError(w, http.StatusBadRequest, "valid deployment_id required")
@@ -688,7 +692,79 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 				WriteJSONError(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "active_deployment_id": req.DeploymentID})
+			if deps.EdgeAssets != nil {
+				deps.EdgeAssets.InvalidateProject(fmt.Sprintf("%d:", project.ID))
+			}
+			dbRestored := false
+			if req.RestoreBackupID > 0 {
+				if bk, err := deps.DB.GetProjectBackup(project.ID, req.RestoreBackupID); err == nil && bk != nil {
+					if pg, _ := deps.DB.GetProjectService(project.ID, "postgres"); pg != nil {
+						backupDir := filepath.Join(deps.Cfg.DataDir, "stacks", strconv.FormatInt(project.ID, 10), "backups")
+						sqlPath := filepath.Join(backupDir, filepath.Base(bk.FilePath))
+						rctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+						defer cancel()
+						if err := deps.Runtime.RestorePostgres(rctx, pg.ContainerID, pg.DBName, sqlPath); err == nil {
+							dbRestored = true
+							deps.DB.RecordAuditLog(&project.ID, "backup.restored", &uid, bk.FilePath)
+						}
+					}
+				}
+			}
+			WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "active_deployment_id": req.DeploymentID, "db_restored": dbRestored})
+
+		case "errors":
+			if r.Method == http.MethodDelete {
+				if deps.EdgeErrors != nil {
+					deps.EdgeErrors.Clear(project.ID)
+				}
+				WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+				return
+			}
+			if r.Method != http.MethodGet {
+				WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			if deps.EdgeErrors == nil {
+				WriteJSON(w, http.StatusOK, []any{})
+				return
+			}
+			WriteJSON(w, http.StatusOK, deps.EdgeErrors.List(project.ID))
+
+		case "crons":
+			handleProjectCrons(deps, w, r, uid, project, parts[2:])
+
+		case "restore-backup":
+			if r.Method != http.MethodPost {
+				WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			var req struct {
+				BackupID int64 `json:"backup_id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.BackupID <= 0 {
+				WriteJSONError(w, http.StatusBadRequest, "valid backup_id required")
+				return
+			}
+			bk, err := deps.DB.GetProjectBackup(project.ID, req.BackupID)
+			if err != nil || bk == nil {
+				WriteJSONError(w, http.StatusNotFound, "backup not found")
+				return
+			}
+			pg, err := deps.DB.GetProjectService(project.ID, "postgres")
+			if err != nil || pg == nil {
+				WriteJSONError(w, http.StatusBadRequest, "no postgres service attached")
+				return
+			}
+			backupDir := filepath.Join(deps.Cfg.DataDir, "stacks", strconv.FormatInt(project.ID, 10), "backups")
+			sqlPath := filepath.Join(backupDir, filepath.Base(bk.FilePath))
+			rctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+			defer cancel()
+			if err := deps.Runtime.RestorePostgres(rctx, pg.ContainerID, pg.DBName, sqlPath); err != nil {
+				WriteJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			deps.DB.RecordAuditLog(&project.ID, "backup.restored", &uid, bk.FilePath)
+			WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "file_path": bk.FilePath})
 
 		case "probe":
 			if r.Method != http.MethodGet && r.Method != http.MethodPost {
@@ -810,6 +886,84 @@ func handleProjectDelete(deps APIv1Deps, w http.ResponseWriter, uid int64, p *db
 	_ = os.RemoveAll(filepath.Join(deps.Cfg.DataDir, "quarantine", idStr))
 	deps.DB.RecordAuditLog(nil, "project.deleted", &uid, fmt.Sprintf("subdomain=%s", p.Subdomain))
 	WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func handleProjectCrons(deps APIv1Deps, w http.ResponseWriter, r *http.Request, uid int64, p *db.ProjectDetail, tail []string) {
+	if len(tail) > 0 && tail[0] != "" {
+		cronID, err := strconv.ParseInt(tail[0], 10, 64)
+		if err != nil || cronID <= 0 {
+			WriteJSONError(w, http.StatusBadRequest, "invalid cron id")
+			return
+		}
+		if r.Method == http.MethodDelete {
+			_ = deps.DB.DeleteProjectCron(p.ID, cronID)
+			deps.DB.RecordAuditLog(&p.ID, "cron.deleted", &uid, fmt.Sprintf("cron=%d", cronID))
+			WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
+		if r.Method == http.MethodPost {
+			job, err := deps.DB.GetProjectCron(p.ID, cronID)
+			if err != nil || job == nil {
+				WriteJSONError(w, http.StatusNotFound, "cron job not found")
+				return
+			}
+			rctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+			defer cancel()
+			status, lat := deps.Deployer.RunCronNow(rctx, *job)
+			WriteJSON(w, http.StatusOK, map[string]any{"ok": status >= 200 && status < 400, "status": status, "latency_ms": lat})
+			return
+		}
+		WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		list, err := deps.DB.ListProjectCrons(p.ID)
+		if err != nil {
+			WriteJSONError(w, http.StatusInternalServerError, "failed listing cron jobs")
+			return
+		}
+		WriteJSON(w, http.StatusOK, list)
+	case http.MethodPost:
+		var req struct {
+			Name     string `json:"name"`
+			Schedule string `json:"schedule"`
+			Path     string `json:"path"`
+			Method   string `json:"method"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32<<10)).Decode(&req); err != nil {
+			WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		if strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.Path) == "" {
+			WriteJSONError(w, http.StatusBadRequest, "name and path are required")
+			return
+		}
+		if !strings.HasPrefix(strings.TrimSpace(req.Path), "/") {
+			WriteJSONError(w, http.StatusBadRequest, "path must start with /")
+			return
+		}
+		if err := runtime.ValidateCronExpr(req.Schedule); err != nil {
+			WriteJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		job, err := deps.DB.CreateProjectCron(db.ProjectCron{
+			ProjectID: p.ID,
+			Name:      req.Name,
+			Schedule:  req.Schedule,
+			Path:      req.Path,
+			Method:    req.Method,
+		})
+		if err != nil {
+			WriteJSONError(w, http.StatusInternalServerError, "failed creating cron job")
+			return
+		}
+		deps.DB.RecordAuditLog(&p.ID, "cron.created", &uid, fmt.Sprintf("%s %s (%s)", job.Method, job.Path, job.Schedule))
+		WriteJSON(w, http.StatusCreated, job)
+	default:
+		WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
 }
 
 func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, uid int64, p *db.ProjectDetail, tail []string) {

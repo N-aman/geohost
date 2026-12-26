@@ -270,6 +270,35 @@ func VerifyWebhookSignature(secret string, body []byte, sigHeader string) bool {
 	return hmac.Equal(expected, sigBytes)
 }
 
+// UpsertPRComment creates or updates a single sticky bot comment on a GitHub PR
+// matched by marker (e.g. "<!-- geohost-preview-bot -->"), keeping PR threads clean.
+func (c *Client) UpsertPRComment(ctx context.Context, token, fullName string, prNumber int, marker, body string) error {
+	parts := strings.Split(fullName, "/")
+	if len(parts) != 2 || prNumber <= 0 || token == "" {
+		return fmt.Errorf("invalid PR comment arguments")
+	}
+	if marker != "" && !strings.Contains(body, marker) {
+		body = marker + "\n" + body
+	}
+	owner := url.PathEscape(parts[0])
+	repo := url.PathEscape(parts[1])
+	listPath := fmt.Sprintf("/repos/%s/%s/issues/%d/comments?per_page=50", owner, repo, prNumber)
+	var comments []struct {
+		ID   int64  `json:"id"`
+		Body string `json:"body"`
+	}
+	if err := c.doAPI(ctx, token, http.MethodGet, listPath, nil, &comments); err == nil && marker != "" {
+		for _, cm := range comments {
+			if strings.Contains(cm.Body, marker) {
+				patchPath := fmt.Sprintf("/repos/%s/%s/issues/comments/%d", owner, repo, cm.ID)
+				return c.doAPI(ctx, token, http.MethodPatch, patchPath, map[string]string{"body": body}, nil)
+			}
+		}
+	}
+	postPath := fmt.Sprintf("/repos/%s/%s/issues/%d/comments", owner, repo, prNumber)
+	return c.doAPI(ctx, token, http.MethodPost, postPath, map[string]string{"body": body}, nil)
+}
+
 func FormatUserID(id int64) string {
 	return strconv.FormatInt(id, 10)
 }

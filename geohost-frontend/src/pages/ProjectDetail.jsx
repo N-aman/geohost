@@ -16,6 +16,9 @@ export default function ProjectDetail() {
   const [missingEnvDraft, setMissingEnvDraft] = useState({})
   const [probe, setProbe] = useState(null)
   const [probing, setProbing] = useState(false)
+  const [edgeErrors, setEdgeErrors] = useState([])
+  const [crons, setCrons] = useState([])
+  const [cronForm, setCronForm] = useState({ name: '', schedule: '*/5 * * * *', path: '/api/health', method: 'GET' })
   const [domains, setDomains] = useState([])
   const [systems, setSystems] = useState(null)
   const [breaker, setBreaker] = useState(null)
@@ -72,11 +75,13 @@ export default function ProjectDetail() {
         auto_deploy: !!p.auto_deploy,
       })
 
-      const [dRes, eRes, edRes, pbRes, dmRes, sRes, svRes, prRes] = await Promise.all([
+      const [dRes, eRes, edRes, pbRes, errRes, crRes, dmRes, sRes, svRes, prRes] = await Promise.all([
         fetch(`/api/v1/projects/${id}/deployments`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/env`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/env/detected`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/probe`, { credentials: 'include' }),
+        fetch(`/api/v1/projects/${id}/errors`, { credentials: 'include' }),
+        fetch(`/api/v1/projects/${id}/crons`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/domains`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/systems`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/services`, { credentials: 'include' }),
@@ -89,6 +94,8 @@ export default function ProjectDetail() {
         setMissingEnv(Array.isArray(ed.missing) ? ed.missing : [])
       }
       if (pbRes.ok) setProbe(await pbRes.json())
+      if (errRes.ok) setEdgeErrors(await errRes.json())
+      if (crRes.ok) setCrons(await crRes.json())
       if (dmRes.ok) setDomains(await dmRes.json())
       if (sRes.ok) {
         const sd = await sRes.json()
@@ -326,6 +333,54 @@ export default function ProjectDetail() {
     await fetch(`/api/v1/projects/${id}/env/${encodeURIComponent(key)}`, { method: 'DELETE', credentials: 'include' })
     setToast({ type: 'success', message: `Removed ${key}` })
     loadAll()
+  }
+
+  const handleCreateCron = async (e) => {
+    e.preventDefault()
+    const res = await fetch(`/api/v1/projects/${id}/crons`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(cronForm),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Failed adding cron job' })
+    setCronForm({ name: '', schedule: '*/5 * * * *', path: '/api/health', method: 'GET' })
+    setToast({ type: 'success', message: `Cron "${data.name}" scheduled (${data.schedule})` })
+    loadAll()
+  }
+
+  const handleRunCronNow = async (cronId) => {
+    const res = await fetch(`/api/v1/projects/${id}/crons/${cronId}`, { method: 'POST', credentials: 'include' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Cron execution failed' })
+    setToast({ type: data.ok ? 'success' : 'error', message: `Cron returned HTTP ${data.status} in ${data.latency_ms}ms` })
+    loadAll()
+  }
+
+  const handleDeleteCron = async (cronId) => {
+    await fetch(`/api/v1/projects/${id}/crons/${cronId}`, { method: 'DELETE', credentials: 'include' })
+    setToast({ type: 'success', message: 'Cron job removed.' })
+    loadAll()
+  }
+
+  const handleClearErrors = async () => {
+    await fetch(`/api/v1/projects/${id}/errors`, { method: 'DELETE', credentials: 'include' })
+    setEdgeErrors([])
+    setToast({ type: 'success', message: 'Cleared recent error buffer.' })
+  }
+
+  const handleRestoreBackup = async (backupId, filePath) => {
+    if (!confirm(`Restore Postgres database from snapshot ${filePath}?`)) return
+    const res = await fetch(`/api/v1/projects/${id}/restore-backup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ backup_id: backupId }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Restore failed' })
+    setToast({ type: 'success', message: `Restored DB from ${data.file_path}` })
   }
 
   const handleRunProbe = async () => {
@@ -800,11 +855,82 @@ export default function ProjectDetail() {
               </div>
             )}
             {backups.length > 0 && (
-              <div style={{ marginTop: '12px', fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)' }}>
-                <strong>Snapshots:</strong> {backups.map(b => `${b.file_path} (${(b.size_bytes / 1024).toFixed(1)}KB)`).join(' · ')}
+              <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>TIME-TRAVEL DB SNAPSHOTS</div>
+                {backups.map(b => (
+                  <div key={b.id} className="inst-panel-inset" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                    <span>
+                      <code>{b.file_path}</code> ({(b.size_bytes / 1024).toFixed(1)} KB)
+                      {b.deployment_id > 0 && <span style={{ color: 'var(--accent-primary)', marginLeft: '6px' }}>· paired deploy #{b.deployment_id}</span>}
+                    </span>
+                    <button onClick={() => handleRestoreBackup(b.id, b.file_path)} className="btn-secondary" style={{ fontSize: '10px', padding: '3px 8px' }}>Restore DB</button>
+                  </div>
+                ))}
               </div>
             )}
           </div>
+
+          {/* Declarative Cron Jobs */}
+          {isDynamic && (
+            <div className="inst-panel">
+              <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>Scheduled Cron Jobs</h3>
+              <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '12px' }}>
+                Calls your container directly on loopback with header <code>X-GeoHost-Cron: 1</code> (no external QStash/scheduler needed).
+              </div>
+              <form onSubmit={handleCreateCron} style={{ display: 'grid', gridTemplateColumns: '1fr 140px 1.2fr 80px auto', gap: '8px', marginBottom: '12px' }}>
+                <input className="form-input" placeholder="Job name" value={cronForm.name} onChange={e => setCronForm({ ...cronForm, name: e.target.value })} required />
+                <input className="form-input" placeholder="*/5 * * * *" value={cronForm.schedule} onChange={e => setCronForm({ ...cronForm, schedule: e.target.value })} style={{ fontFamily: 'var(--font-mono)' }} required />
+                <input className="form-input" placeholder="/api/cron/tick" value={cronForm.path} onChange={e => setCronForm({ ...cronForm, path: e.target.value })} style={{ fontFamily: 'var(--font-mono)' }} required />
+                <select className="form-input" value={cronForm.method} onChange={e => setCronForm({ ...cronForm, method: e.target.value })} style={{ fontFamily: 'var(--font-mono)' }}>
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                </select>
+                <button type="submit" className="btn-primary">Add</button>
+              </form>
+              {crons.length === 0 ? (
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-tertiary)' }}>No cron jobs configured.</div>
+              ) : crons.map(c => (
+                <div key={c.id} className="inst-panel-inset" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', fontFamily: 'var(--font-mono)', fontSize: '11px', flexWrap: 'wrap', gap: '8px' }}>
+                  <span>
+                    <strong>{c.name}</strong> · <code>{c.schedule}</code> · <code>{c.method} {c.path}</code>
+                    {c.last_run_at && <span style={{ color: c.last_status >= 200 && c.last_status < 400 ? 'var(--state-live)' : 'var(--state-danger)', marginLeft: '8px' }}>last: {c.last_status || 'ERR'} ({c.last_latency_ms}ms)</span>}
+                  </span>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button onClick={() => handleRunCronNow(c.id)} className="btn-secondary" style={{ fontSize: '10px', padding: '3px 8px' }}>Run Now</button>
+                    <button onClick={() => handleDeleteCron(c.id)} className="btn-danger" style={{ fontSize: '10px', padding: '3px 8px' }}>Delete</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Live 4xx/5xx Error Ring Buffer */}
+          {isDynamic && (
+            <div className="inst-panel">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '15px' }}>Live Edge Error Ring (Last 50 · Anonymized)</h3>
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Captures recent 4xx/5xx responses in memory with secret query params redacted.</div>
+                </div>
+                {edgeErrors.length > 0 && <button onClick={handleClearErrors} className="btn-secondary" style={{ fontSize: '11px', padding: '4px 10px' }}>Clear</button>}
+              </div>
+              {edgeErrors.length === 0 ? (
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--state-live)' }}>● No recent 4xx/5xx errors recorded.</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '260px', overflowY: 'auto' }}>
+                  {edgeErrors.map((ev, idx) => (
+                    <div key={idx} className="inst-panel-inset" style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                      <span>
+                        <strong style={{ color: ev.status >= 500 ? 'var(--state-danger)' : 'var(--accent-primary)' }}>{ev.status}</strong>{' '}
+                        <span>{ev.method}</span> <code>{ev.path}</code>
+                      </span>
+                      <span style={{ color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }}>{ev.latency_ms}ms · {ev.track}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Ephemeral PR Preview Environments */}
           <div className="inst-panel">

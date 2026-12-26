@@ -496,6 +496,18 @@ func (deps GitHubDeps) handlePullRequestEvent(w http.ResponseWriter, r *http.Req
 					}
 				}
 				deps.Deployer.DeployFromGitAsync(previewProj, depID, parent.OwnerID, token, prPayload.PullRequest.Head.SHA, prPayload.PullRequest.Head.Ref)
+				if token != "" && deps.GitHub != nil {
+					go func(tok, repo string, pr int, sub, sha string, dID int64) {
+						cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						defer cancel()
+						shortSHA := sha
+						if len(shortSHA) > 7 {
+							shortSHA = shortSHA[:7]
+						}
+						comment := fmt.Sprintf("### 🚀 GeoHost PR Preview\n\n| Field | Value |\n|-------|-------|\n| **Preview URL** | https://%s.%s |\n| **Commit** | `%s` |\n| **Deployment** | `#%d` (building in isolated sandbox) |\n", sub, deps.Cfg.BaseDomain, shortSHA, dID)
+						_ = deps.GitHub.UpsertPRComment(cctx, tok, repo, pr, "<!-- geohost-preview-bot -->", comment)
+					}(token, parent.RepoFullName, prNum, previewSub, prPayload.PullRequest.Head.SHA, depID)
+				}
 			}
 		}
 	}

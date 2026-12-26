@@ -393,31 +393,52 @@ func (d *DB) DeleteProjectService(projectID int64, serviceType string) error {
 }
 
 type ProjectBackup struct {
-	ID          int64     `json:"id"`
-	ProjectID   int64     `json:"project_id"`
-	ServiceType string    `json:"service_type"`
-	FilePath    string    `json:"file_path"`
-	SizeBytes   int64     `json:"size_bytes"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID           int64     `json:"id"`
+	ProjectID    int64     `json:"project_id"`
+	DeploymentID int64     `json:"deployment_id"`
+	ServiceType  string    `json:"service_type"`
+	FilePath     string    `json:"file_path"`
+	SizeBytes    int64     `json:"size_bytes"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 func (d *DB) RecordProjectBackup(projectID int64, serviceType, filePath string, size int64) (*ProjectBackup, error) {
+	return d.RecordProjectBackupWithDeploy(projectID, 0, serviceType, filePath, size)
+}
+
+func (d *DB) RecordProjectBackupWithDeploy(projectID, deploymentID int64, serviceType, filePath string, size int64) (*ProjectBackup, error) {
 	res, err := d.conn.Exec(
-		`INSERT INTO project_backups (project_id, service_type, file_path, size_bytes) VALUES (?, ?, ?, ?)`,
-		projectID, serviceType, filePath, size,
+		`INSERT INTO project_backups (project_id, deployment_id, service_type, file_path, size_bytes) VALUES (?, ?, ?, ?, ?)`,
+		projectID, deploymentID, serviceType, filePath, size,
 	)
 	if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
 	return &ProjectBackup{
-		ID: id, ProjectID: projectID, ServiceType: serviceType, FilePath: filePath, SizeBytes: size, CreatedAt: time.Now(),
+		ID: id, ProjectID: projectID, DeploymentID: deploymentID, ServiceType: serviceType, FilePath: filePath, SizeBytes: size, CreatedAt: time.Now(),
 	}, nil
+}
+
+func (d *DB) GetProjectBackup(projectID, backupID int64) (*ProjectBackup, error) {
+	var b ProjectBackup
+	err := d.conn.QueryRow(
+		`SELECT id, project_id, COALESCE(deployment_id,0), service_type, file_path, size_bytes, created_at
+		 FROM project_backups WHERE id = ? AND project_id = ?`,
+		backupID, projectID,
+	).Scan(&b.ID, &b.ProjectID, &b.DeploymentID, &b.ServiceType, &b.FilePath, &b.SizeBytes, &b.CreatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &b, nil
 }
 
 func (d *DB) ListProjectBackups(projectID int64) ([]ProjectBackup, error) {
 	rows, err := d.conn.Query(
-		`SELECT id, project_id, service_type, file_path, size_bytes, created_at
+		`SELECT id, project_id, COALESCE(deployment_id,0), service_type, file_path, size_bytes, created_at
 		 FROM project_backups WHERE project_id = ? ORDER BY created_at DESC LIMIT 20`,
 		projectID,
 	)
@@ -428,7 +449,7 @@ func (d *DB) ListProjectBackups(projectID int64) ([]ProjectBackup, error) {
 	var out []ProjectBackup
 	for rows.Next() {
 		var b ProjectBackup
-		if err := rows.Scan(&b.ID, &b.ProjectID, &b.ServiceType, &b.FilePath, &b.SizeBytes, &b.CreatedAt); err == nil {
+		if err := rows.Scan(&b.ID, &b.ProjectID, &b.DeploymentID, &b.ServiceType, &b.FilePath, &b.SizeBytes, &b.CreatedAt); err == nil {
 			out = append(out, b)
 		}
 	}
@@ -436,6 +457,113 @@ func (d *DB) ListProjectBackups(projectID int64) ([]ProjectBackup, error) {
 		out = []ProjectBackup{}
 	}
 	return out, rows.Err()
+}
+
+// --- Declarative Cron Jobs ---
+
+type ProjectCron struct {
+	ID            int64      `json:"id"`
+	ProjectID     int64      `json:"project_id"`
+	Name          string     `json:"name"`
+	Schedule      string     `json:"schedule"`
+	Path          string     `json:"path"`
+	Method        string     `json:"method"`
+	Enabled       bool       `json:"enabled"`
+	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
+	LastStatus    int        `json:"last_status"`
+	LastLatencyMS int64      `json:"last_latency_ms"`
+	CreatedAt     time.Time  `json:"created_at"`
+	RuntimePort   int        `json:"-"`
+}
+
+func (d *DB) CreateProjectCron(c ProjectCron) (*ProjectCron, error) {
+	method := strings.ToUpper(strings.TrimSpace(c.Method))
+	if method != "POST" {
+		method = "GET"
+	}
+	res, err := d.conn.Exec(
+		`INSERT INTO project_crons (project_id, name, schedule, path, method, enabled) VALUES (?, ?, ?, ?, ?, 1)`,
+		c.ProjectID, strings.TrimSpace(c.Name), strings.TrimSpace(c.Schedule), strings.TrimSpace(c.Path), method,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return d.GetProjectCron(c.ProjectID, id)
+}
+
+func (d *DB) GetProjectCron(projectID, cronID int64) (*ProjectCron, error) {
+	var c ProjectCron
+	err := d.conn.QueryRow(
+		`SELECT c.id, c.project_id, c.name, c.schedule, c.path, c.method, c.enabled,
+		        c.last_run_at, c.last_status, c.last_latency_ms, c.created_at, COALESCE(p.runtime_port, 0)
+		 FROM project_crons c JOIN projects p ON p.id = c.project_id
+		 WHERE c.id = ? AND c.project_id = ?`,
+		cronID, projectID,
+	).Scan(&c.ID, &c.ProjectID, &c.Name, &c.Schedule, &c.Path, &c.Method, &c.Enabled,
+		&c.LastRunAt, &c.LastStatus, &c.LastLatencyMS, &c.CreatedAt, &c.RuntimePort)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (d *DB) ListProjectCrons(projectID int64) ([]ProjectCron, error) {
+	rows, err := d.conn.Query(
+		`SELECT id, project_id, name, schedule, path, method, enabled, last_run_at, last_status, last_latency_ms, created_at
+		 FROM project_crons WHERE project_id = ? ORDER BY id DESC`,
+		projectID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ProjectCron, 0)
+	for rows.Next() {
+		var c ProjectCron
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Name, &c.Schedule, &c.Path, &c.Method, &c.Enabled,
+			&c.LastRunAt, &c.LastStatus, &c.LastLatencyMS, &c.CreatedAt); err == nil {
+			out = append(out, c)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) ListAllEnabledCrons() ([]ProjectCron, error) {
+	rows, err := d.conn.Query(
+		`SELECT c.id, c.project_id, c.name, c.schedule, c.path, c.method, c.enabled,
+		        c.last_run_at, c.last_status, c.last_latency_ms, c.created_at, COALESCE(p.runtime_port, 0)
+		 FROM project_crons c JOIN projects p ON p.id = c.project_id
+		 WHERE c.enabled = 1 AND p.status = 'approved' AND p.project_type = 'dynamic' AND p.runtime_status = 'running' AND p.runtime_port > 0`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ProjectCron, 0)
+	for rows.Next() {
+		var c ProjectCron
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Name, &c.Schedule, &c.Path, &c.Method, &c.Enabled,
+			&c.LastRunAt, &c.LastStatus, &c.LastLatencyMS, &c.CreatedAt, &c.RuntimePort); err == nil {
+			out = append(out, c)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) UpdateCronRun(cronID int64, status int, latencyMS int64) {
+	_, _ = d.conn.Exec(
+		`UPDATE project_crons SET last_run_at = CURRENT_TIMESTAMP, last_status = ?, last_latency_ms = ? WHERE id = ?`,
+		status, latencyMS, cronID,
+	)
+}
+
+func (d *DB) DeleteProjectCron(projectID, cronID int64) error {
+	_, err := d.conn.Exec(`DELETE FROM project_crons WHERE id = ? AND project_id = ?`, cronID, projectID)
+	return err
 }
 
 // --- Custom Domain SSL status ---

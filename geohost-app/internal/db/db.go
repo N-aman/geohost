@@ -313,14 +313,32 @@ func (d *DB) migrate() error {
 	CREATE TABLE IF NOT EXISTS project_backups (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		deployment_id INTEGER NOT NULL DEFAULT 0,
 		service_type TEXT NOT NULL DEFAULT 'postgres',
 		file_path TEXT NOT NULL,
 		size_bytes INTEGER NOT NULL DEFAULT 0,
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 	);
+
+	CREATE TABLE IF NOT EXISTS project_crons (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		name TEXT NOT NULL,
+		schedule TEXT NOT NULL,
+		path TEXT NOT NULL,
+		method TEXT NOT NULL DEFAULT 'GET',
+		enabled BOOLEAN NOT NULL DEFAULT 1,
+		last_run_at TIMESTAMP,
+		last_status INTEGER NOT NULL DEFAULT 0,
+		last_latency_ms INTEGER NOT NULL DEFAULT 0,
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+	);
 	`
 	if _, err := d.conn.Exec(v4Tables); err != nil {
 		return fmt.Errorf("executing v4 schema: %w", err)
+	}
+	if err := d.ensureColumn("project_backups", "deployment_id", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
 	}
 
 	indexes := `

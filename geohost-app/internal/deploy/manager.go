@@ -828,6 +828,15 @@ func (m *Manager) deployDynamicWorkspace(
 	}
 	m.emitLog(deployID, "Synthetic probe: "+probeRep.Summary)
 
+	// 5c. Time-travel DB snapshot pairing: if Postgres sidecar is attached, snapshot before cutover
+	if pgSvc, err := m.DB.GetProjectService(project.ID, "postgres"); err == nil && pgSvc != nil && pgSvc.ContainerID != "" {
+		backupDir := filepath.Join(m.Cfg.DataDir, "stacks", strconv.FormatInt(project.ID, 10), "backups")
+		if outPath, size, bErr := m.Runtime.SnapshotPostgres(ctx, project.ID, pgSvc.ContainerID, pgSvc.DBName, backupDir); bErr == nil {
+			_, _ = m.DB.RecordProjectBackupWithDeploy(project.ID, deployID, "postgres", filepath.Base(outPath), size)
+			m.emitLog(deployID, fmt.Sprintf("Paired DB snapshot saved for deploy #%d: %s (%d bytes)", deployID, filepath.Base(outPath), size))
+		}
+	}
+
 	// 6. Atomic traffic cutover + remove old container
 	oldContainer := project.RuntimeContainerID
 	if err := m.DB.SetProjectActiveRelease(project.ID, deployID, imageTag, "approved", fileSize, report.Score, report.ToJSON()); err != nil {

@@ -72,6 +72,7 @@ func main() {
 	defer cancelReaper()
 	deployer.StartAutoSleepReaper(reaperCtx)
 	deployer.StartEgressReconciler(reaperCtx)
+	deployer.StartCronScheduler(reaperCtx)
 	debugMgr.StartReaper(reaperCtx)
 
 	mux := http.NewServeMux()
@@ -146,9 +147,11 @@ func main() {
 		Deployer: deployer,
 		Runtime:  runtimeMgr,
 		GitHub:   gh,
-		Breaker:  breakerMgr,
-		Tunnels:  tunnelHub,
-		Debug:    debugMgr,
+		Breaker:    breakerMgr,
+		Tunnels:    tunnelHub,
+		Debug:      debugMgr,
+		EdgeErrors: edgeProxy.Errors,
+		EdgeAssets: edgeProxy.Assets,
 	}
 	v4Deps := handlers.V4Deps{
 		API:     apiDeps,
