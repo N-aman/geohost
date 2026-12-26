@@ -693,7 +693,15 @@ export default function Admin() {
                     Archive Manifest ({fileList.length} files)
                   </div>
                   <div style={{ flex: 1, overflowY: 'auto' }}>
-                    {fileList.length > 0 ? (
+                    {selectedProject.project_type === 'dynamic' ? (
+                      <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '8px', padding: '4px 0' }}>
+                        <div style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>DYNAMIC CONTAINER IMAGE</div>
+                        <div>Image: <code>{selectedProject.storage_path || 'building...'}</code></div>
+                        <div>Container: <code>{selectedProject.runtime_container_id || 'stopped'}</code></div>
+                        <div>Port: <code>{selectedProject.runtime_port || 0}</code> → <code>{selectedProject.container_port || 3000}</code></div>
+                        <div>Status: <strong>{selectedProject.runtime_status || 'unknown'}</strong></div>
+                      </div>
+                    ) : fileList.length > 0 ? (
                       fileList.map((file, idx) => (
                         <div key={idx} style={{
                           display: 'flex',
@@ -705,7 +713,7 @@ export default function Admin() {
                           fontSize: '11px',
                           color: 'var(--text-secondary)',
                         }}>
-                          <span style={{ wordBreak: 'break-all' }}>{file.path}</span>
+                          <span style={{ wordBreak: 'break-all' }}>{file.name || file.path}</span>
                           <span style={{ color: 'var(--text-tertiary)', marginLeft: '8px', flexShrink: 0 }}>
                             {(file.size / 1024).toFixed(1)} KB
                           </span>
@@ -764,6 +772,33 @@ export default function Admin() {
                         <span style={{ color: 'var(--text-secondary)', maxWidth: '360px' }}>
                           Deployment files were wiped from storage upon rejection. A new zip package must be submitted to undergo pre-flight security inspection.
                         </span>
+                      </div>
+                    ) : selectedProject.project_type === 'dynamic' ? (
+                      <div style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        height: '100%',
+                        minHeight: '340px',
+                        color: 'var(--text-secondary)',
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: '12px',
+                        gap: '10px',
+                        padding: '24px',
+                        textAlign: 'center',
+                      }}>
+                        <span style={{ color: 'var(--accent-primary)', fontWeight: 600, letterSpacing: '0.04em' }}>
+                          [ DYNAMIC CONTAINERIZED APPLICATION ]
+                        </span>
+                        <span style={{ maxWidth: '420px', lineHeight: 1.5 }}>
+                          Source files live inside isolated Docker image <code>{selectedProject.storage_path || 'pending'}</code> running under gVisor (<code>runsc</code>) — there is no static directory to browse via <code>/admin/preview</code>.
+                        </span>
+                        {selectedProject.status === 'approved' && (
+                          <a href={`https://${selectedProject.subdomain}.geohost.site/`} target="_blank" rel="noreferrer" className="btn-primary" style={{ marginTop: '6px' }}>
+                            Open Live Site ↗
+                          </a>
+                        )}
                       </div>
                     ) : (
                       <iframe

@@ -313,6 +313,12 @@ func ListFilesHandler(deps AdminDeps) http.HandlerFunc {
 			WriteJSONError(w, http.StatusBadRequest, "invalid project_id")
 			return
 		}
+		if p, err := deps.DB.GetProjectDetail(id); err == nil && p != nil && p.ProjectType == "dynamic" {
+			WriteJSON(w, http.StatusOK, []fileEntry{
+				{Name: fmt.Sprintf("docker-image:%s", p.StoragePath), Size: p.FileSizeBytes},
+			})
+			return
+		}
 		dir := resolveProjectBrowseRoot(deps, id)
 		var files []fileEntry
 		err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
