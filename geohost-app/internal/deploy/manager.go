@@ -537,6 +537,24 @@ func (m *Manager) DeployFromGitAsync(project *db.ProjectDetail, deployID int64, 
 		// Auto-provision co-located stack services if geohost-stack.yaml / stack.yaml is present
 		m.maybeAutoProvisionStack(ctx, project, deployID, workDir)
 
+		// Smart auto-promotion: if user left Runtime on "static" when deploying a Git/GitHub
+		// dynamic framework repo (e.g. Next.js SSR, Express, FastAPI, Go, Dockerfile) with no
+		// root index.html and no manual static build command, automatically promote to dynamic!
+		if project.ProjectType == "static" && detected.Type == "dynamic" && project.BuildCommand == "" {
+			if _, err := os.Stat(filepath.Join(workDir, "index.html")); err != nil {
+				m.emitLog(deployID, fmt.Sprintf("Auto-switching runtime to DYNAMIC for %s (isolated %s container, port %d)",
+					detected.Framework, m.Runtime.Capabilities().ActiveRuntime, detected.ContainerPort))
+				project.ProjectType = "dynamic"
+				if project.ContainerPort <= 0 {
+					project.ContainerPort = detected.ContainerPort
+				}
+				_, _ = m.DB.Conn().Exec(
+					`UPDATE projects SET project_type = 'dynamic', container_port = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+					project.ContainerPort, project.ID,
+				)
+			}
+		}
+
 		if project.ProjectType == "dynamic" {
 			if err := m.deployDynamicWorkspace(ctx, project, deployID, workDir, detected, actorID, cloneRes.TotalSize); err != nil {
 				m.saveDebugSnapshot(deployID, workDir)

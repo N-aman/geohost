@@ -177,18 +177,18 @@ func DetectProject(sourceDir string) DetectedProject {
 				res.OutputDir = "build"
 				return res
 			case hasDep("next") && hasBuild:
-				if hasStart {
-					res.Type = "dynamic"
+				if isNextStaticExport(sourceDir) || !hasStart {
+					res.Type = "static"
 					res.Framework = "nextjs"
 					res.BuildCommand = "npm run build"
-					res.StartCommand = "npm run start"
-					res.ContainerPort = 3000
+					res.OutputDir = "out"
 					return res
 				}
-				res.Type = "static"
+				res.Type = "dynamic"
 				res.Framework = "nextjs"
 				res.BuildCommand = "npm run build"
-				res.OutputDir = "out"
+				res.StartCommand = "npm run start"
+				res.ContainerPort = 3000
 				return res
 			case hasStart && (hasDep("express") || hasDep("fastify") || hasDep("koa") || hasDep("hono") || hasDep("@nestjs/core") || hasDep("socket.io")):
 				res.Type = "dynamic"
@@ -252,22 +252,29 @@ func GenerateDockerfile(detected DetectedProject, port int, startCmd string) (st
 		if startCmd == "" {
 			startCmd = "npm start"
 		}
+		installStep := "RUN npm ci --omit=dev 2>/dev/null || npm install --omit=dev"
 		buildStep := ""
+		extraEnv := ""
 		if detected.BuildCommand != "" {
+			// Include devDependencies during build (TypeScript, Tailwind, PostCSS, etc.)
+			installStep = "RUN npm ci 2>/dev/null || npm install"
 			buildStep = "RUN " + detected.BuildCommand + "\n"
+		}
+		if detected.Framework == "nextjs" {
+			extraEnv = "ENV NEXT_TELEMETRY_DISABLED=1\nENV HOSTNAME=0.0.0.0\n"
 		}
 		return fmt.Sprintf(`FROM node:20-alpine
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --omit=dev 2>/dev/null || npm install
+%s
 COPY . .
-%sRUN addgroup -S app && adduser -S app -G app -u 10001 && chown -R app:app /app
+%s%sRUN addgroup -S app && adduser -S app -G app -u 10001 && chown -R app:app /app
 USER 10001:10001
 ENV PORT=%d
 ENV NODE_ENV=production
 EXPOSE %d
 CMD ["sh", "-c", %q]
-`, buildStep, port, port, startCmd), nil
+`, installStep, extraEnv, buildStep, port, port, startCmd), nil
 
 	case "python":
 		if startCmd == "" {
@@ -583,4 +590,20 @@ func runStreaming(cmd *exec.Cmd, logFn func(string)) error {
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+func isNextStaticExport(dir string) bool {
+	for _, cfg := range []string{"next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs"} {
+		data, err := os.ReadFile(filepath.Join(dir, cfg))
+		if err != nil {
+			continue
+		}
+		s := strings.ToLower(string(data))
+		if strings.Contains(s, "'export'") || strings.Contains(s, `"export"`) {
+			if strings.Contains(s, "output") {
+				return true
+			}
+		}
+	}
+	return false
 }
