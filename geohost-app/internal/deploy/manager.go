@@ -755,6 +755,23 @@ func (m *Manager) deployDynamicWorkspace(
 	}
 	m.saveBuildManifest(deployID, project, detected.Framework, "", "", false, envVars)
 
+	// Resolve co-located stack sidecar IPs for gVisor --add-host service discovery
+	var extraHosts map[string]string
+	var stackNet string
+	if svcs, err := m.DB.ListProjectServices(project.ID); err == nil && len(svcs) > 0 {
+		extraHosts = make(map[string]string, len(svcs))
+		for _, svc := range svcs {
+			if stackNet == "" && svc.NetworkName != "" {
+				stackNet = svc.NetworkName
+			}
+			if svc.ContainerID != "" && svc.NetworkName != "" {
+				if ip := m.Runtime.GetServiceIP(ctx, svc.ContainerID, svc.NetworkName); ip != "" {
+					extraHosts[svc.ServiceType] = ip
+				}
+			}
+		}
+	}
+
 	m.emitLog(deployID, fmt.Sprintf("Starting hardened container (runtime=%s, mem=%dMB, cpus=%s, loopback=127.0.0.1:%d->%d)...",
 		m.Runtime.Capabilities().ActiveRuntime, m.Cfg.ContainerMemMB, m.Cfg.ContainerCPUs, hostPort, containerPort))
 	containerID, err := m.Runtime.RunContainer(ctx, imageTag, runtime.BuildAndRunOptions{
@@ -764,6 +781,7 @@ func (m *Manager) deployDynamicWorkspace(
 		ContainerPort: containerPort,
 		HostPort:      hostPort,
 		EnvVars:       envVars,
+		ExtraHosts:    extraHosts,
 		StartCommand:  project.StartCommand,
 	})
 	if err != nil {
@@ -771,12 +789,9 @@ func (m *Manager) deployDynamicWorkspace(
 	}
 
 	// Attach container to its private stack network if Postgres/Redis sidecars exist
-	if svcs, err := m.DB.ListProjectServices(project.ID); err == nil && len(svcs) > 0 {
-		netName := svcs[0].NetworkName
-		if netName != "" {
-			m.Runtime.AttachContainerToNetwork(ctx, containerID, netName)
-			m.emitLog(deployID, fmt.Sprintf("Attached to private stack network %s (sub-ms local DB/cache access)", netName))
-		}
+	if stackNet != "" {
+		m.Runtime.AttachContainerToNetwork(ctx, containerID, stackNet)
+		m.emitLog(deployID, fmt.Sprintf("Attached to private stack network %s (sub-ms local DB/cache access, %d host alias(es))", stackNet, len(extraHosts)))
 	}
 
 	// Enforce outbound egress policy if configured (deny_all or allowlist)

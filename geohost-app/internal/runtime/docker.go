@@ -324,14 +324,51 @@ type BuildAndRunOptions struct {
 	ContainerPort int
 	HostPort      int
 	EnvVars       map[string]string
+	ExtraHosts    map[string]string // private stack alias -> IP (e.g. "postgres": "172.19.0.2")
 	StartCommand  string
 	LogFn         func(line string)
+}
+
+const defaultDockerignore = `.git
+.gitignore
+node_modules
+.next
+dist
+build
+out
+coverage
+tests
+__tests__
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.log
+.DS_Store
+`
+
+// EnsureDefaultDockerignore writes a hardened .dockerignore when a repository
+// does not provide one, preventing .git, node_modules, and local .env secrets
+// from being copied into container image layers during COPY . .
+func EnsureDefaultDockerignore(sourceDir string) (bool, error) {
+	p := filepath.Join(sourceDir, ".dockerignore")
+	if _, err := os.Stat(p); err == nil {
+		return false, nil
+	}
+	if err := os.WriteFile(p, []byte(defaultDockerignore), 0o644); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // BuildImage builds a Docker image for a dynamic project with build timeouts and log streaming.
 func (m *Manager) BuildImage(ctx context.Context, imageTag, sourceDir string, logFn func(string)) error {
 	if !m.caps.DockerAvailable {
 		return fmt.Errorf("docker is not available on this host")
+	}
+	if created, err := EnsureDefaultDockerignore(sourceDir); err == nil && created && logFn != nil {
+		logFn("Generated hardened .dockerignore (excludes .git, node_modules, .env*, *.key/*.pem)\n")
 	}
 	bctx, cancel := context.WithTimeout(ctx, m.cfg.BuildTimeout)
 	defer cancel()
@@ -389,13 +426,20 @@ func (m *Manager) RunContainer(ctx context.Context, imageTag string, opts BuildA
 		"--label", fmt.Sprintf("geohost.project_id=%d", opts.ProjectID),
 		"--label", fmt.Sprintf("geohost.deployment_id=%d", opts.DeploymentID),
 	}
+	for alias, ip := range opts.ExtraHosts {
+		cleanAlias := strings.TrimSpace(alias)
+		cleanIP := strings.TrimSpace(ip)
+		if cleanAlias != "" && net.ParseIP(cleanIP) != nil {
+			args = append(args, "--add-host", cleanAlias+":"+cleanIP)
+		}
+	}
 	if m.caps.ActiveRuntime == "runsc" {
 		args = append(args, "--runtime", "runsc")
 		// gVisor's userspace netstack does not execute Docker's 127.0.0.11 loopback
 		// DNAT rules on user-defined bridge networks, causing all outbound DNS lookups
-		// to hang. Mount a read-only public resolv.conf unless the app uses private
-		// Docker-alias stack services (postgres/redis).
-		if !usesInternalStackDNS(opts.EnvVars) {
+		// to hang. Mount a read-only public resolv.conf; co-located stack sidecars
+		// (postgres/redis) are resolved via --add-host static IP entries above.
+		if len(opts.ExtraHosts) > 0 || !usesInternalStackDNS(opts.EnvVars) {
 			if resolvPath, err := m.ensureGVisorResolvConf(); err == nil {
 				args = append(args, "--volume", resolvPath+":/etc/resolv.conf:ro")
 			}

@@ -1,5 +1,5 @@
 server {
-    listen 80;
+    listen 127.0.0.1:8090;
     server_name geohost.site;
 
     root /srv/geohost/frontend;

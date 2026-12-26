@@ -3,7 +3,7 @@
 # NOT proxied on user subdomains so tenant apps can use any path safely and cannot
 # share origin/endpoints with the GeoHost control plane.
 server {
-    listen 80;
+    listen 127.0.0.1:8090;
     server_name "~^(?<subdomain>[a-z0-9-]{3,63})\.geohost\.site$";
 
     absolute_redirect off;

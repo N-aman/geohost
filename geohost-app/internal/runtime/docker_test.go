@@ -120,3 +120,26 @@ func TestGVisorResolvConfAndStackDetection(t *testing.T) {
 		t.Fatalf("internal redis URL should detect internal stack DNS")
 	}
 }
+
+func TestEnsureDefaultDockerignore(t *testing.T) {
+	dir := t.TempDir()
+	created, err := EnsureDefaultDockerignore(dir)
+	if err != nil || !created {
+		t.Fatalf("expected .dockerignore to be created, created=%v err=%v", created, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".dockerignore"))
+	if err != nil {
+		t.Fatalf("reading generated .dockerignore: %v", err)
+	}
+	for _, want := range []string{".git", "node_modules", ".env", "*.key"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("missing %q in generated .dockerignore:\n%s", want, string(data))
+		}
+	}
+	// Existing repo .dockerignore must never be overwritten
+	_ = os.WriteFile(filepath.Join(dir, ".dockerignore"), []byte("custom\n"), 0o644)
+	created2, err := EnsureDefaultDockerignore(dir)
+	if err != nil || created2 {
+		t.Fatalf("expected existing .dockerignore to be preserved, created=%v err=%v", created2, err)
+	}
+}

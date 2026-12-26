@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"geohost/internal/breaker"
@@ -300,22 +302,81 @@ func ServicesHandler(deps V4Deps, w http.ResponseWriter, r *http.Request, uid in
 
 // VerifyCustomDomainAskHandler serves GET /internal/verify-custom-domain?domain=...
 // for Caddy On-Demand TLS "ask" checks on DNS-only (grey-cloud) custom domains.
-// SECURITY: returns 200 ONLY when the domain is verified AND its owning project
-// is approved, preventing Let's Encrypt rate-limit exhaustion attacks.
-func VerifyCustomDomainAskHandler(database *db.DB) http.HandlerFunc {
+// SECURITY:
+//   - Loopback callers only (prevents external enumeration / probing)
+//   - Rejects baseDomain and *.baseDomain (keeps control plane & wildcards strictly behind Tunnel)
+//   - Global sliding-window rate limiter + 30s negative cache (defeats SNI-spray DB/ACME exhaustion)
+//   - Returns 200 ONLY when the domain is verified AND its owning project is approved
+func VerifyCustomDomainAskHandler(database *db.DB, baseDomain string) http.HandlerFunc {
+	base := strings.ToLower(strings.TrimSpace(baseDomain))
+	var (
+		mu       sync.Mutex
+		negCache = make(map[string]time.Time)
+		winStart = time.Now()
+		winCount = 0
+	)
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackAddr(r.RemoteAddr) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		now := time.Now()
+		mu.Lock()
+		if now.Sub(winStart) >= time.Second {
+			winStart = now
+			winCount = 0
+		}
+		winCount++
+		if winCount > 60 {
+			mu.Unlock()
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		mu.Unlock()
+
 		domain := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("domain")))
 		if !db.ValidCustomDomain(domain) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if base != "" && (domain == base || strings.HasSuffix(domain, "."+base)) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+
+		mu.Lock()
+		if exp, ok := negCache[domain]; ok {
+			if now.Before(exp) {
+				mu.Unlock()
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			delete(negCache, domain)
+		}
+		mu.Unlock()
+
 		route, err := database.ResolveByCustomDomain(domain)
 		if err != nil || route == nil || route.Status != "approved" {
+			mu.Lock()
+			if len(negCache) >= 10000 {
+				negCache = make(map[string]time.Time)
+			}
+			negCache[domain] = now.Add(30 * time.Second)
+			mu.Unlock()
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
 	}
+}
+
+func isLoopbackAddr(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(remoteAddr)
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // ProvisionDomainSSLHandler checks domain verification and guides automated TLS

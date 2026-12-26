@@ -2,7 +2,7 @@
 # Routes any verified custom domain DNS-mapped to this server through the exact
 # same auth_request resolution layer (supports both static and dynamic apps).
 server {
-    listen 80 default_server;
+    listen 127.0.0.1:8090 default_server;
     server_name _;
 
     absolute_redirect off;

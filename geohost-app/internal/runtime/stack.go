@@ -55,6 +55,21 @@ func (m *Manager) AttachContainerToNetwork(ctx context.Context, containerID, net
 	_ = exec.CommandContext(ctx, "docker", "network", "connect", netName, containerID).Run()
 }
 
+// GetServiceIP resolves a sidecar container's IPv4 address on a specific Docker network
+// so gVisor (runsc) containers can reach co-located Postgres/Redis via --add-host while
+// keeping public DNS (gvisor-resolv.conf) working without 127.0.0.11 loopback DNAT.
+func (m *Manager) GetServiceIP(ctx context.Context, containerName, netName string) string {
+	if !m.caps.DockerAvailable || containerName == "" || netName == "" {
+		return ""
+	}
+	tmpl := fmt.Sprintf("{{with index .NetworkSettings.Networks %q}}{{.IPAddress}}{{end}}", netName)
+	out, err := exec.CommandContext(ctx, "docker", "inspect", "-f", tmpl, containerName).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // ProvisionService spins up a private PostgreSQL 16 or Redis 7 sidecar container
 // on the project's isolated Docker bridge network with ZERO published host ports.
 func (m *Manager) ProvisionService(ctx context.Context, spec ServiceSpec) (*ServiceResult, error) {

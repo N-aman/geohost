@@ -79,7 +79,7 @@ func main() {
 	// Health & Capabilities
 	mux.HandleFunc("/healthz", handlers.HealthzHandler(database))
 	// Caddy On-Demand TLS "ask" endpoint (returns 200 only for verified + approved domains)
-	mux.HandleFunc("/internal/verify-custom-domain", handlers.VerifyCustomDomainAskHandler(database))
+	mux.HandleFunc("/internal/verify-custom-domain", handlers.VerifyCustomDomainAskHandler(database, cfg.BaseDomain))
 
 	// 1. Internal Subdomain & Custom-Domain Resolution for Nginx auth_request
 	mux.HandleFunc("/resolve", handlers.ResolveHandler(handlers.ResolveDeps{
