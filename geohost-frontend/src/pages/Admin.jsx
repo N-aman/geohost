@@ -9,6 +9,8 @@ export default function Admin() {
   const [projects, setProjects] = useState([])
   const [auditLogs, setAuditLogs] = useState([])
   const [sysHealth, setSysHealth] = useState(null)
+  const [dynInspect, setDynInspect] = useState(null)
+  const [dynLoading, setDynLoading] = useState(false)
   const [selectedProject, setSelectedProject] = useState(null)
   const [fileList, setFileList] = useState([])
   const [loading, setLoading] = useState(false)
@@ -101,9 +103,28 @@ export default function Admin() {
       })
   }
 
+  const loadDynamicInspect = (id, live = false) => {
+    setDynLoading(true)
+    fetch(`/admin/dynamic-inspect?project_id=${id}${live ? '&live=1' : ''}`, { credentials: 'include' })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        setDynInspect(data)
+        setDynLoading(false)
+      })
+      .catch(() => {
+        setDynInspect(null)
+        setDynLoading(false)
+      })
+  }
+
   const selectProject = (p) => {
     setSelectedProject(p)
     loadFiles(p.id)
+    if (p.project_type === 'dynamic') {
+      loadDynamicInspect(p.id, false)
+    } else {
+      setDynInspect(null)
+    }
   }
 
   const loadFiles = (id) => {
@@ -747,8 +768,8 @@ export default function Admin() {
                     fontSize: '11px',
                     color: 'var(--text-tertiary)',
                   }}>
-                    <span>[ SANDBOXED PREVIEW // ISOLATED CONTEXT ]</span>
-                    <span style={{ color: 'var(--accent-primary)' }}>sandbox="allow-scripts"</span>
+                    <span>{selectedProject.project_type === 'dynamic' ? '[ LIVE CONTAINER LOGS & SYNTHETIC PROBE ]' : '[ SANDBOXED PREVIEW // ISOLATED CONTEXT ]'}</span>
+                    <span style={{ color: 'var(--accent-primary)' }}>{selectedProject.project_type === 'dynamic' ? 'zero untrusted JS in /admin' : 'sandbox="allow-scripts"'}</span>
                   </div>
                   <div style={{ flex: 1, minHeight: '340px', background: '#000' }}>
                     {selectedProject.status === 'rejected' ? (
@@ -777,28 +798,100 @@ export default function Admin() {
                       <div style={{
                         display: 'flex',
                         flexDirection: 'column',
-                        alignItems: 'center',
-                        justifyContent: 'center',
                         height: '100%',
                         minHeight: '340px',
-                        color: 'var(--text-secondary)',
+                        padding: '14px',
+                        gap: '12px',
+                        background: '#0b0b0a',
                         fontFamily: 'var(--font-mono)',
                         fontSize: '12px',
-                        gap: '10px',
-                        padding: '24px',
-                        textAlign: 'center',
                       }}>
-                        <span style={{ color: 'var(--accent-primary)', fontWeight: 600, letterSpacing: '0.04em' }}>
-                          [ DYNAMIC CONTAINERIZED APPLICATION ]
-                        </span>
-                        <span style={{ maxWidth: '420px', lineHeight: 1.5 }}>
-                          Source files live inside isolated Docker image <code>{selectedProject.storage_path || 'pending'}</code> running under gVisor (<code>runsc</code>) — there is no static directory to browse via <code>/admin/preview</code>.
-                        </span>
-                        {selectedProject.status === 'approved' && (
-                          <a href={`https://${selectedProject.subdomain}.geohost.site/`} target="_blank" rel="noreferrer" className="btn-primary" style={{ marginTop: '6px' }}>
-                            Open Live Site ↗
-                          </a>
-                        )}
+                        <div style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: '8px',
+                          padding: '10px 12px',
+                          background: 'var(--bg-surface-1)',
+                          border: `1px solid ${dynInspect?.probe?.ok ? 'var(--state-live)' : dynInspect?.probe?.checked_at ? 'var(--accent-primary)' : 'var(--border-subtle)'}`,
+                          borderRadius: 'var(--radius-sm)',
+                        }}>
+                          <div>
+                            <div style={{ fontWeight: 700, fontSize: '11px', color: dynInspect?.probe?.ok ? 'var(--state-live)' : dynInspect?.probe?.checked_at ? 'var(--accent-primary)' : 'var(--text-tertiary)' }}>
+                              {dynInspect?.probe?.ok ? '● SYNTHETIC PROBE HEALTHY' : dynInspect?.probe?.checked_at ? '● SYNTHETIC PROBE DEGRADED' : '○ CLICK "RUN LIVE PROBE" TO CHECK ROUTES & ASSETS'}
+                            </div>
+                            <div style={{ color: 'var(--text-secondary)', fontSize: '11px', marginTop: '3px' }}>
+                              {dynInspect?.probe?.summary || `Image ${selectedProject.storage_path || 'pending'} · ${selectedProject.runtime_status || 'stopped'}`}
+                            </div>
+                            {Array.isArray(dynInspect?.probe?.routes) && dynInspect.probe.routes.length > 0 && (
+                              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                                {dynInspect.probe.routes.map(rt => (
+                                  <span key={rt.path} style={{
+                                    fontSize: '10px',
+                                    padding: '2px 6px',
+                                    borderRadius: '3px',
+                                    background: 'var(--bg-surface-2)',
+                                    border: `1px solid ${rt.ok ? 'var(--state-live)' : 'var(--state-danger)'}`,
+                                    color: rt.ok ? 'var(--state-live)' : 'var(--state-danger)',
+                                  }}>
+                                    {rt.path} → {rt.status || 'ERR'} ({rt.latency_ms}ms)
+                                  </span>
+                                ))}
+                                {dynInspect.probe.assets_checked > 0 && (
+                                  <span style={{
+                                    fontSize: '10px',
+                                    padding: '2px 6px',
+                                    borderRadius: '3px',
+                                    background: 'var(--bg-surface-2)',
+                                    border: `1px solid ${dynInspect.probe.assets_failed > 0 ? 'var(--state-danger)' : 'var(--state-live)'}`,
+                                    color: dynInspect.probe.assets_failed > 0 ? 'var(--state-danger)' : 'var(--state-live)',
+                                  }}>
+                                    assets: {dynInspect.probe.assets_checked - dynInspect.probe.assets_failed}/{dynInspect.probe.assets_checked} OK
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            <button
+                              onClick={() => loadDynamicInspect(selectedProject.id, true)}
+                              disabled={dynLoading}
+                              className="btn-secondary"
+                              style={{ fontSize: '11px', padding: '5px 10px' }}
+                            >
+                              {dynLoading ? 'Probing...' : '↻ Run Live Probe'}
+                            </button>
+                            {selectedProject.status === 'approved' && (
+                              <a href={`https://${selectedProject.subdomain}.geohost.site/`} target="_blank" rel="noreferrer" className="btn-primary" style={{ fontSize: '11px', padding: '5px 10px' }}>
+                                Open Live ↗
+                              </a>
+                            )}
+                          </div>
+                        </div>
+
+                        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: '220px' }}>
+                          <div style={{ fontSize: '10px', color: 'var(--text-tertiary)', marginBottom: '4px', fontWeight: 600 }}>
+                            CONTAINER STDOUT / STDERR (LAST 80 LINES)
+                          </div>
+                          <pre style={{
+                            flex: 1,
+                            margin: 0,
+                            padding: '10px 12px',
+                            background: '#050505',
+                            border: '1px solid var(--border-subtle)',
+                            borderRadius: 'var(--radius-sm)',
+                            color: '#cbd5e1',
+                            fontSize: '11px',
+                            lineHeight: 1.45,
+                            overflow: 'auto',
+                            maxHeight: '300px',
+                            whiteSpace: 'pre-wrap',
+                            wordBreak: 'break-word',
+                          }}>
+                            {dynInspect?.logs || (dynLoading ? 'Loading container logs...' : 'No logs captured yet (container may be stopped).')}
+                          </pre>
+                        </div>
                       </div>
                     ) : (
                       <iframe

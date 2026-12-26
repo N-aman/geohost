@@ -384,3 +384,63 @@ func PreviewFileHandler(deps AdminDeps) http.HandlerFunc {
 		http.ServeFile(w, r, targetReal)
 	}
 }
+
+// DynamicInspectHandler returns live container logs and synthetic HTTP/asset probe
+// telemetry for dynamic apps in the Admin console without embedding untrusted JS.
+func DynamicInspectHandler(deps AdminDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		projectID, err := strconv.ParseInt(r.URL.Query().Get("project_id"), 10, 64)
+		if err != nil || projectID <= 0 {
+			WriteJSONError(w, http.StatusBadRequest, "invalid project_id")
+			return
+		}
+		p, err := deps.DB.GetProjectDetail(projectID)
+		if err != nil || p == nil {
+			WriteJSONError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		if p.ProjectType != "dynamic" {
+			WriteJSONError(w, http.StatusBadRequest, "project is not dynamic")
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+
+		logs := ""
+		if deps.Runtime != nil && p.RuntimeContainerID != "" {
+			if out, lErr := deps.Runtime.ContainerLogs(ctx, p.RuntimeContainerID, 80); lErr == nil {
+				logs = out
+			}
+		}
+
+		var probe any
+		if r.URL.Query().Get("live") == "1" && p.RuntimePort > 0 && p.RuntimeStatus == "running" {
+			rep := runtime.RunSyntheticProbe(ctx, p.RuntimePort)
+			if raw, jErr := json.Marshal(rep); jErr == nil {
+				_ = deps.DB.SaveProjectProbe(p.ID, string(raw))
+			}
+			probe = rep
+		} else if raw, _ := deps.DB.GetProjectProbe(p.ID); raw != "" {
+			var rep runtime.SyntheticProbeReport
+			if json.Unmarshal([]byte(raw), &rep) == nil {
+				probe = rep
+			}
+		}
+
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"project_id":     p.ID,
+			"image":          p.StoragePath,
+			"container_id":   p.RuntimeContainerID,
+			"runtime_port":   p.RuntimePort,
+			"container_port": p.ContainerPort,
+			"runtime_status": p.RuntimeStatus,
+			"probe":          probe,
+			"logs":           logs,
+		})
+	}
+}

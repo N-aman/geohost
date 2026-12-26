@@ -198,6 +198,7 @@ func main() {
 	mux.HandleFunc("/admin/projects", handlers.RequireAdmin(database, handlers.ListProjectsHandler(adminDeps)))
 	mux.HandleFunc("/admin/audit-logs", handlers.RequireAdmin(database, handlers.ListAuditLogsHandler(adminDeps)))
 	mux.HandleFunc("/admin/system-health", handlers.RequireAdmin(database, handlers.SystemHealthHandler(adminDeps)))
+	mux.HandleFunc("/admin/dynamic-inspect", handlers.RequireAdmin(database, handlers.DynamicInspectHandler(adminDeps)))
 	mux.HandleFunc("/admin/files", handlers.RequireAdmin(database, handlers.ListFilesHandler(adminDeps)))
 	mux.HandleFunc("/admin/preview", handlers.RequireAdmin(database, handlers.PreviewFileHandler(adminDeps)))
 	mux.HandleFunc("/admin/approve", handlers.RequireAdmin(database, handlers.ApproveHandler(adminDeps)))
