@@ -11,6 +11,8 @@ const Dashboard = lazy(() => import('./pages/Dashboard.jsx'))
 const Analytics = lazy(() => import('./pages/Analytics.jsx'))
 const Status = lazy(() => import('./pages/Status.jsx'))
 const Upload = lazy(() => import('./pages/Upload.jsx'))
+const ProjectDetail = lazy(() => import('./pages/ProjectDetail.jsx'))
+const Settings = lazy(() => import('./pages/Settings.jsx'))
 const Admin = lazy(() => import('./pages/Admin.jsx'))
 const AdminLogin = lazy(() => import('./pages/AdminLogin.jsx'))
 const Login = lazy(() => import('./pages/Login.jsx'))
@@ -66,6 +68,8 @@ export default function App() {
           <Route path="/analytics" element={<RequireAuth><Analytics /></RequireAuth>} />
           <Route path="/status" element={<Status />} />
           <Route path="/upload" element={<RequireAuth><Upload /></RequireAuth>} />
+          <Route path="/projects/:id" element={<RequireAuth><ProjectDetail /></RequireAuth>} />
+          <Route path="/settings" element={<RequireAuth><Settings /></RequireAuth>} />
           <Route path="/admin" element={<Admin />} />
           <Route path="/admin/login" element={<AdminLogin />} />
           <Route path="/login" element={<Login />} />

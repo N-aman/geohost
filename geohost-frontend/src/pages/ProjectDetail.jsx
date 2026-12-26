@@ -1,0 +1,913 @@
+import React, { useState, useEffect, useRef } from 'react'
+import { useParams, useNavigate, Link } from 'react-router-dom'
+import StatusBadge from '../components/StatusBadge'
+import Toast from '../components/Toast'
+
+export default function ProjectDetail() {
+  const { id } = useParams()
+  const navigate = useNavigate()
+  const logRef = useRef(null)
+
+  const [tab, setTab] = useState('deployments')
+  const [project, setProject] = useState(null)
+  const [deployments, setDeployments] = useState([])
+  const [envVars, setEnvVars] = useState([])
+  const [domains, setDomains] = useState([])
+  const [systems, setSystems] = useState(null)
+  const [breaker, setBreaker] = useState(null)
+  const [services, setServices] = useState([])
+  const [backups, setBackups] = useState([])
+  const [previews, setPreviews] = useState([])
+  const [runtimeLogs, setRuntimeLogs] = useState('')
+  const [selectedLogs, setSelectedLogs] = useState(null)
+  const [selectedManifest, setSelectedManifest] = useState(null)
+  const [debugSess, setDebugSess] = useState(null)
+  const [debugHistory, setDebugHistory] = useState([])
+  const [debugCmd, setDebugCmd] = useState('')
+  const [debugRunning, setDebugRunning] = useState(false)
+  const [debugRemaining, setDebugRemaining] = useState(0)
+  const [cmdPast, setCmdPast] = useState([])
+  const [cmdCursor, setCmdCursor] = useState(-1)
+  const [toast, setToast] = useState(null)
+  const [loading, setLoading] = useState(true)
+
+  // Forms
+  const [newEnvKey, setNewEnvKey] = useState('')
+  const [newEnvVal, setNewEnvVal] = useState('')
+  const [bulkEnv, setBulkEnv] = useState('')
+  const [newDomain, setNewDomain] = useState('')
+  const [webhookInfo, setWebhookInfo] = useState(null)
+  const [settingsForm, setSettingsForm] = useState({})
+  const [sysForm, setSysForm] = useState({
+    idle_sleep_minutes: 10,
+    sleep_mode: 'stop',
+    max_requests_per_min: 0,
+    max_egress_mb: 0,
+    breaker_action: 'fallback',
+    egress_mode: 'open',
+    egress_allowlist: '',
+  })
+  const [canaryDepId, setCanaryDepId] = useState('')
+  const [canaryWeight, setCanaryWeight] = useState(10)
+
+  const loadAll = async () => {
+    try {
+      const pRes = await fetch(`/api/v1/projects/${id}`, { credentials: 'include' })
+      if (!pRes.ok) throw new Error('Project not found or access denied')
+      const p = await pRes.json()
+      setProject(p)
+      setSettingsForm({
+        repo_branch: p.repo_branch || 'main',
+        root_dir: p.root_dir || '',
+        install_command: p.install_command || '',
+        build_command: p.build_command || '',
+        start_command: p.start_command || '',
+        output_dir: p.output_dir || '',
+        container_port: p.container_port || 3000,
+        spa_fallback: p.spa_fallback !== false,
+        auto_deploy: !!p.auto_deploy,
+      })
+
+      const [dRes, eRes, dmRes, sRes, svRes, prRes] = await Promise.all([
+        fetch(`/api/v1/projects/${id}/deployments`, { credentials: 'include' }),
+        fetch(`/api/v1/projects/${id}/env`, { credentials: 'include' }),
+        fetch(`/api/v1/projects/${id}/domains`, { credentials: 'include' }),
+        fetch(`/api/v1/projects/${id}/systems`, { credentials: 'include' }),
+        fetch(`/api/v1/projects/${id}/services`, { credentials: 'include' }),
+        fetch(`/api/v1/projects/${id}/previews`, { credentials: 'include' }),
+      ])
+      if (dRes.ok) setDeployments(await dRes.json())
+      if (eRes.ok) setEnvVars(await eRes.json())
+      if (dmRes.ok) setDomains(await dmRes.json())
+      if (sRes.ok) {
+        const sd = await sRes.json()
+        setSystems(sd.config)
+        setBreaker(sd.breaker)
+        if (sd.config) {
+          setSysForm({
+            idle_sleep_minutes: sd.config.idle_sleep_minutes ?? 10,
+            sleep_mode: sd.config.sleep_mode || 'stop',
+            max_requests_per_min: sd.config.max_requests_per_min ?? 0,
+            max_egress_mb: sd.config.max_egress_mb ?? 0,
+            breaker_action: sd.config.breaker_action || 'fallback',
+            egress_mode: sd.config.egress_mode || 'open',
+            egress_allowlist: sd.config.egress_allowlist || '',
+          })
+          setCanaryWeight(sd.config.canary_weight || 10)
+          if (sd.config.canary_deployment_id) setCanaryDepId(String(sd.config.canary_deployment_id))
+        }
+      }
+      if (svRes.ok) {
+        const svd = await svRes.json()
+        setServices(svd.services || [])
+        setBackups(svd.backups || [])
+      }
+      if (prRes.ok) setPreviews(await prRes.json())
+    } catch (err) {
+      setToast({ type: 'error', message: err.message })
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { loadAll() }, [id])
+
+  const openLogs = async (depId) => {
+    setSelectedManifest(null)
+    const res = await fetch(`/api/v1/deployments/${depId}/logs`, { credentials: 'include' })
+    if (res.ok) setSelectedLogs(await res.json())
+  }
+
+  const openManifest = async (depId) => {
+    setSelectedLogs(null)
+    const res = await fetch(`/api/v1/deployments/${depId}/manifest`, { credentials: 'include' })
+    if (res.ok) setSelectedManifest({ id: depId, data: await res.json() })
+  }
+
+  useEffect(() => {
+    if (!debugSess?.expires_at) return
+    const tick = () => {
+      const left = Math.max(0, Math.floor((new Date(debugSess.expires_at).getTime() - Date.now()) / 1000))
+      setDebugRemaining(left)
+    }
+    tick()
+    const timer = setInterval(tick, 1000)
+    return () => clearInterval(timer)
+  }, [debugSess])
+
+  const startDebugShell = async (depId) => {
+    setSelectedLogs(null)
+    setSelectedManifest(null)
+    const res = await fetch(`/api/v1/deployments/${depId}/debug/start`, { method: 'POST', credentials: 'include' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Could not start debug sandbox' })
+    setDebugSess(data)
+    setDebugHistory([{ type: 'sys', text: `Attached ephemeral gVisor (${data.runtime}) sandbox ${data.container_id} | --network=none | --read-only | UID 10001 | 10m TTL` }])
+    setToast({ type: 'success', message: 'Ephemeral gVisor debug shell started (10m TTL).' })
+  }
+
+  const runDebugCmd = async (rawCmd) => {
+    const command = (rawCmd !== undefined ? rawCmd : debugCmd).trim()
+    if (!command || !debugSess) return
+    if (command === 'clear') {
+      setDebugHistory([])
+      setDebugCmd('')
+      return
+    }
+    setDebugRunning(true)
+    setCmdPast(prev => [command, ...prev.slice(0, 30)])
+    setCmdCursor(-1)
+    setDebugCmd('')
+    setDebugHistory(prev => [...prev, { type: 'cmd', text: command }])
+    try {
+      const res = await fetch(`/api/v1/deployments/${debugSess.deployment_id}/debug/exec`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ session_id: debugSess.session_id, command }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setDebugHistory(prev => [...prev, { type: 'err', text: data.error || 'Execution error' }])
+      } else {
+        setDebugHistory(prev => [...prev, { type: data.exit_code === 0 ? 'out' : 'err', text: data.output || `(exit ${data.exit_code})` }])
+      }
+    } finally {
+      setDebugRunning(false)
+    }
+  }
+
+  const closeDebugShell = async () => {
+    if (!debugSess) return
+    await fetch(`/api/v1/deployments/${debugSess.deployment_id}/debug/close`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ session_id: debugSess.session_id }),
+    })
+    setDebugSess(null)
+    setDebugHistory([])
+    setToast({ type: 'success', message: 'Debug sandbox terminated and removed.' })
+  }
+
+  const handleRedeploy = async () => {
+    const res = await fetch(`/api/v1/projects/${id}/redeploy`, { method: 'POST', credentials: 'include' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Redeploy failed' })
+    setToast({ type: 'success', message: `Redeploy queued (deployment #${data.deployment_id})` })
+    loadAll()
+  }
+
+  const handleRollback = async (deploymentId) => {
+    const res = await fetch(`/api/v1/projects/${id}/rollback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ deployment_id: deploymentId }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Rollback failed' })
+    setToast({ type: 'success', message: `Rolled back to deployment #${deploymentId}` })
+    loadAll()
+  }
+
+  const handleSaveSystems = async (e) => {
+    e.preventDefault()
+    const res = await fetch(`/api/v1/projects/${id}/systems`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        idle_sleep_minutes: Number(sysForm.idle_sleep_minutes) || 0,
+        sleep_mode: sysForm.sleep_mode,
+        max_requests_per_min: Number(sysForm.max_requests_per_min) || 0,
+        max_egress_mb: Number(sysForm.max_egress_mb) || 0,
+        breaker_action: sysForm.breaker_action,
+        egress_mode: sysForm.egress_mode,
+        egress_allowlist: sysForm.egress_allowlist,
+      }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Failed saving guardrails' })
+    setToast({ type: 'success', message: data.egress_note ? `Saved (note: ${data.egress_note})` : 'Systems guardrails saved & applied.' })
+    loadAll()
+  }
+
+  const handleResetBreaker = async () => {
+    const res = await fetch(`/api/v1/projects/${id}/breaker/reset`, { method: 'POST', credentials: 'include' })
+    if (res.ok) {
+      setToast({ type: 'success', message: 'Circuit breaker reset and counters cleared.' })
+      loadAll()
+    }
+  }
+
+  const handleSetCanary = async (weightOverride) => {
+    const w = weightOverride !== undefined ? weightOverride : Number(canaryWeight)
+    const res = await fetch(`/api/v1/projects/${id}/canary`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ deployment_id: Number(canaryDepId) || 0, weight: w }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Canary update failed' })
+    setToast({ type: 'success', message: w > 0 ? `Canary active at ${w}% traffic.` : 'Canary track disabled.' })
+    loadAll()
+  }
+
+  const handleProvisionService = async (serviceType) => {
+    const res = await fetch(`/api/v1/projects/${id}/services`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ service_type: serviceType, db_name: 'app' }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || `Failed provisioning ${serviceType}` })
+    setToast({ type: 'success', message: `${serviceType} provisioned on ${data.network}. ${data.injected_env} encrypted & injected!` })
+    loadAll()
+  }
+
+  const handleRemoveService = async (serviceType) => {
+    await fetch(`/api/v1/projects/${id}/services/${serviceType}`, { method: 'DELETE', credentials: 'include' })
+    setToast({ type: 'success', message: `Removed ${serviceType} sidecar.` })
+    loadAll()
+  }
+
+  const handleBackupPostgres = async () => {
+    const res = await fetch(`/api/v1/projects/${id}/services/backup`, { method: 'POST', credentials: 'include' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Backup failed' })
+    setToast({ type: 'success', message: `Snapshot saved: ${data.file_path} (${(data.size_bytes / 1024).toFixed(1)} KB)` })
+    loadAll()
+  }
+
+  const handleAddEnv = async (e) => {
+    e.preventDefault()
+    const res = await fetch(`/api/v1/projects/${id}/env`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ key: newEnvKey, value: newEnvVal, is_secret: true }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Failed saving env var' })
+    setNewEnvKey(''); setNewEnvVal('')
+    setToast({ type: 'success', message: `Saved encrypted variable ${data.key}` })
+    loadAll()
+  }
+
+  const handleBulkEnv = async () => {
+    const res = await fetch(`/api/v1/projects/${id}/env`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ bulk: bulkEnv, is_secret: true }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Bulk import failed' })
+    setBulkEnv('')
+    setToast({ type: 'success', message: `Imported ${data.imported} encrypted variables` })
+    loadAll()
+  }
+
+  const handleDeleteEnv = async (key) => {
+    await fetch(`/api/v1/projects/${id}/env/${encodeURIComponent(key)}`, { method: 'DELETE', credentials: 'include' })
+    setToast({ type: 'success', message: `Removed ${key}` })
+    loadAll()
+  }
+
+  const handleAddDomain = async (e) => {
+    e.preventDefault()
+    const res = await fetch(`/api/v1/projects/${id}/domains`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ domain: newDomain }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Failed adding domain' })
+    setNewDomain('')
+    setToast({ type: 'success', message: `Added ${data.domain}. Configure TXT record to verify.` })
+    loadAll()
+  }
+
+  const handleVerifyDomain = async (domainId) => {
+    const res = await fetch(`/api/v1/projects/${id}/domains/${domainId}/verify`, { method: 'POST', credentials: 'include' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'DNS verification failed' })
+    setToast({ type: 'success', message: `${data.domain} verified and live!` })
+    loadAll()
+  }
+
+  const handleAuthorizeSSL = async (domainId) => {
+    const res = await fetch(`/api/v1/projects/${id}/domains/${domainId}/ssl`, { method: 'POST', credentials: 'include' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'SSL check failed' })
+    setToast({ type: 'success', message: data.note || 'TLS authorized for Caddy On-Demand SSL.' })
+    loadAll()
+  }
+
+  const handleDeleteDomain = async (domainId) => {
+    await fetch(`/api/v1/projects/${id}/domains/${domainId}`, { method: 'DELETE', credentials: 'include' })
+    setToast({ type: 'success', message: 'Domain removed' })
+    loadAll()
+  }
+
+  const handleRuntimeAction = async (action) => {
+    if (action === 'logs') {
+      const res = await fetch(`/api/v1/projects/${id}/runtime/logs?tail=200`, { credentials: 'include' })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok) setRuntimeLogs(data.logs || '(no logs yet)')
+      else setToast({ type: 'error', message: data.error || 'Failed loading logs' })
+      return
+    }
+    const res = await fetch(`/api/v1/projects/${id}/runtime/${action}`, { method: 'POST', credentials: 'include' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || `Failed to ${action}` })
+    setToast({ type: 'success', message: `Container ${action} succeeded (${data.status})` })
+    loadAll()
+  }
+
+  const handleSaveSettings = async (e) => {
+    e.preventDefault()
+    const res = await fetch(`/api/v1/projects/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ ...settingsForm, container_port: Number(settingsForm.container_port) || 3000 }),
+    })
+    if (!res.ok) return setToast({ type: 'error', message: 'Failed saving settings' })
+    setToast({ type: 'success', message: 'Project settings saved.' })
+    loadAll()
+  }
+
+  const handleRotateWebhook = async () => {
+    const res = await fetch(`/api/v1/projects/${id}/webhook`, { method: 'POST', credentials: 'include' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Failed rotating secret' })
+    setWebhookInfo(data)
+    setToast({ type: 'success', message: 'Webhook secret generated. Copy it now!' })
+  }
+
+  const handleDeleteProject = async () => {
+    if (!window.confirm(`Permanently delete ${project.subdomain}? This removes all releases, domains, env vars, sidecar databases, and containers.`)) return
+    const res = await fetch(`/api/v1/projects/${id}`, { method: 'DELETE', credentials: 'include' })
+    if (res.ok) navigate('/dashboard')
+    else setToast({ type: 'error', message: 'Failed deleting project' })
+  }
+
+  if (loading) return <div className="inst-main" style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>Loading workspace...</div>
+  if (!project) return <div className="inst-main"><div className="inst-panel">Project not found. <Link to="/dashboard">Back to My Sites</Link></div></div>
+
+  const isDynamic = project.project_type === 'dynamic'
+  const tabs = [
+    { id: 'deployments', label: 'Deployments & Manifests' },
+    { id: 'systems', label: `Systems & Stack${services.length ? ` (${services.length})` : ''}` },
+    { id: 'env', label: `Env Vars (${envVars.length})` },
+    { id: 'domains', label: `Custom Domains (${domains.length})` },
+    ...(isDynamic ? [{ id: 'runtime', label: 'Container Runtime' }] : []),
+    { id: 'settings', label: 'Settings' },
+  ]
+
+  return (
+    <div className="inst-main">
+      {toast && <Toast type={toast.type} message={toast.message} onClose={() => setToast(null)} />}
+
+      <section className="inst-masthead">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
+          <div>
+            <Link to="/dashboard" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-tertiary)' }}>← My Sites</Link>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '6px' }}>
+              <h1 className="inst-title" style={{ margin: 0 }}>{project.subdomain}</h1>
+              <StatusBadge status={project.status} />
+              <span className="badge" style={{ background: isDynamic ? 'var(--accent-subtle)' : 'var(--bg-surface-2)', color: isDynamic ? 'var(--accent-primary)' : 'var(--text-secondary)', border: '1px solid var(--border-muted)' }}>
+                {isDynamic ? 'DYNAMIC' : 'STATIC'}
+              </span>
+              {breaker?.tripped && <span className="badge badge-rejected">BREAKER TRIPPED</span>}
+            </div>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-secondary)', marginTop: '6px' }}>
+              <a href={`https://${project.subdomain}.geohost.site`} target="_blank" rel="noreferrer">{project.subdomain}.geohost.site ↗</a>
+              {project.repo_full_name && <span> · {project.repo_full_name} ({project.repo_branch})</span>}
+              <span> · Audit: {project.scan_score}/100</span>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {project.repo_url && <button onClick={handleRedeploy} className="btn-primary">↻ Redeploy</button>}
+            <Link to={`/analytics?project_id=${project.id}`} className="btn-secondary">Analytics →</Link>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: '6px', marginTop: '22px', flexWrap: 'wrap' }}>
+          {tabs.map(t => (
+            <button
+              key={t.id}
+              onClick={() => { setTab(t.id); if (t.id === 'runtime') handleRuntimeAction('logs') }}
+              style={{
+                padding: '6px 12px',
+                borderRadius: 'var(--radius-sm)',
+                fontFamily: 'var(--font-mono)',
+                fontSize: '11px',
+                fontWeight: 600,
+                border: `1px solid ${tab === t.id ? 'var(--accent-primary)' : 'var(--border-subtle)'}`,
+                background: tab === t.id ? 'var(--accent-subtle)' : 'var(--bg-surface-0)',
+                color: tab === t.id ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                cursor: 'pointer',
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* DEPLOYMENTS */}
+      {tab === 'deployments' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div className="inst-table-container">
+            <table className="inst-table">
+              <thead>
+                <tr>
+                  <th>Release</th>
+                  <th>Source</th>
+                  <th>Status</th>
+                  <th>Commit / Branch</th>
+                  <th>Score</th>
+                  <th>Created</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {deployments.map(d => (
+                  <tr key={d.id}>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>
+                      #{d.id} {d.is_active && <span style={{ color: 'var(--state-live)', fontSize: '10px', marginLeft: '6px' }}>ACTIVE</span>}
+                    </td>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', textTransform: 'uppercase' }}>{d.source}</td>
+                    <td><StatusBadge status={d.status} /></td>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)' }}>
+                      {d.commit_sha ? `${d.commit_sha} · ` : ''}{d.branch || '—'}
+                      {d.commit_msg ? <div style={{ color: 'var(--text-tertiary)', fontSize: '10px' }}>{d.commit_msg}</div> : null}
+                    </td>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>{d.scan_score}/100</td>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-tertiary)' }}>{new Date(d.created_at).toLocaleString()}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <div style={{ display: 'inline-flex', gap: '6px' }}>
+                        <button onClick={() => openLogs(d.id)} className="btn-secondary" style={{ padding: '4px 9px', fontSize: '11px' }}>Logs</button>
+                        <button onClick={() => openManifest(d.id)} className="btn-secondary" style={{ padding: '4px 9px', fontSize: '11px' }}>Manifest</button>
+                        {(d.status === 'failed' || d.status === 'rejected') && (
+                          <button onClick={() => startDebugShell(d.id)} className="btn-danger" style={{ padding: '4px 9px', fontSize: '11px' }}>Debug Shell</button>
+                        )}
+                        {!d.is_active && (d.status === 'live' || d.status === 'approved') && d.release_path && (
+                          <button onClick={() => handleRollback(d.id)} className="btn-primary" style={{ padding: '4px 9px', fontSize: '11px' }}>Rollback</button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {selectedLogs && (
+            <div className="inst-panel">
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
+                <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}>Deployment #{selectedLogs.deployment_id} Logs ({selectedLogs.status}) · <span style={{ color: 'var(--state-live)' }}>Secrets Redacted</span></strong>
+                <button onClick={() => setSelectedLogs(null)} className="btn-secondary" style={{ padding: '2px 8px', fontSize: '11px' }}>Close</button>
+              </div>
+              {selectedLogs.error_message && <div style={{ color: 'var(--state-danger)', fontFamily: 'var(--font-mono)', fontSize: '11px', marginBottom: '8px' }}>Error: {selectedLogs.error_message}</div>}
+              <pre ref={logRef} style={{ background: '#0b0b0a', padding: '12px', borderRadius: 'var(--radius-sm)', fontFamily: 'var(--font-mono)', fontSize: '11px', maxHeight: '300px', overflowY: 'auto', margin: 0, whiteSpace: 'pre-wrap' }}>
+                {selectedLogs.logs || '(no logs recorded)'}
+              </pre>
+            </div>
+          )}
+          {selectedManifest && (
+            <div className="inst-panel">
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
+                <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}>Immutable Build Manifest — Release #{selectedManifest.id}</strong>
+                <button onClick={() => setSelectedManifest(null)} className="btn-secondary" style={{ padding: '2px 8px', fontSize: '11px' }}>Close</button>
+              </div>
+              <pre style={{ background: '#0b0b0a', padding: '12px', borderRadius: 'var(--radius-sm)', fontFamily: 'var(--font-mono)', fontSize: '11px', maxHeight: '300px', overflowY: 'auto', margin: 0 }}>
+                {JSON.stringify(selectedManifest.data, null, 2)}
+              </pre>
+            </div>
+          )}
+          {debugSess && (
+            <div className="inst-panel" style={{ borderColor: 'var(--accent-primary)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                  <strong style={{ color: 'var(--accent-primary)' }}>EPHEMERAL DEBUG SHELL</strong> · gVisor ({debugSess.runtime}) · <code>--network=none</code> · <code>--read-only</code> · TTL {Math.floor(debugRemaining / 60)}:{String(debugRemaining % 60).padStart(2, '0')}
+                </div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {['ls -la', 'cat package.json', 'cat Dockerfile', 'id'].map(q => (
+                    <button key={q} type="button" onClick={() => runDebugCmd(q)} disabled={debugRunning} className="btn-secondary" style={{ padding: '2px 7px', fontSize: '10px', fontFamily: 'var(--font-mono)' }}>{q}</button>
+                  ))}
+                  <button type="button" onClick={closeDebugShell} className="btn-danger" style={{ padding: '2px 9px', fontSize: '11px' }}>Terminate Sandbox</button>
+                </div>
+              </div>
+              <div style={{ background: '#090908', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', padding: '12px', fontFamily: 'var(--font-mono)', fontSize: '12px', maxHeight: '320px', overflowY: 'auto', marginBottom: '8px' }}>
+                {debugHistory.map((item, i) => (
+                  <pre key={i} style={{
+                    margin: '0 0 6px 0',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                    color: item.type === 'cmd' ? 'var(--accent-primary)' : item.type === 'err' ? 'var(--state-danger)' : item.type === 'sys' ? 'var(--state-live)' : '#e5e7e2',
+                  }}>
+                    {item.type === 'cmd' ? `geohost-debug:/workspace$ ${item.text}` : item.text}
+                  </pre>
+                ))}
+              </div>
+              <form onSubmit={e => { e.preventDefault(); runDebugCmd() }} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>geohost-debug:/workspace$</span>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={debugCmd}
+                  disabled={debugRunning}
+                  placeholder="ls -la, cat package.json, clear..."
+                  onChange={e => setDebugCmd(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'ArrowUp' && cmdPast.length > 0) {
+                      const next = Math.min(cmdPast.length - 1, cmdCursor + 1)
+                      setCmdCursor(next)
+                      setDebugCmd(cmdPast[next])
+                    } else if (e.key === 'ArrowDown') {
+                      const next = Math.max(-1, cmdCursor - 1)
+                      setCmdCursor(next)
+                      setDebugCmd(next === -1 ? '' : cmdPast[next])
+                    }
+                  }}
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}
+                />
+                <button type="submit" disabled={debugRunning || !debugCmd.trim()} className="btn-primary" style={{ padding: '7px 14px' }}>
+                  {debugRunning ? '...' : 'Run'}
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SYSTEMS & STACK (v4.0) */}
+      {tab === 'systems' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {/* Live Circuit Breaker Telemetry */}
+          <div className="inst-panel">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '15px' }}>Hard Spend &amp; Egress Circuit Breaker</h3>
+                <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Real-time deterministic cutoffs enforced inside the Go dynamic edge proxy — prevents runaway bills or bot spikes.</div>
+              </div>
+              {breaker?.tripped && <button onClick={handleResetBreaker} className="btn-success">Reset Tripped Breaker</button>}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px', fontFamily: 'var(--font-mono)', fontSize: '12px', marginBottom: '16px' }}>
+              <div className="inst-panel-inset">Requests / Min<br /><strong>{breaker?.requests_this_min ?? 0} / {sysForm.max_requests_per_min || '∞'}</strong></div>
+              <div className="inst-panel-inset">Egress Used<br /><strong>{(breaker?.egress_mb ?? 0).toFixed(2)} MB / {sysForm.max_egress_mb || '∞'} MB</strong></div>
+              <div className="inst-panel-inset">Total Requests<br /><strong>{breaker?.total_requests ?? 0}</strong></div>
+              <div className="inst-panel-inset">Status<br /><strong style={{ color: breaker?.tripped ? 'var(--state-danger)' : 'var(--state-live)' }}>{breaker?.tripped ? 'TRIPPED' : 'ARMED'}</strong></div>
+            </div>
+
+            <form onSubmit={handleSaveSystems} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '10px' }}>
+              <div>
+                <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>SCALE-TO-ZERO IDLE (MIN, 0=OFF)</label>
+                <input type="number" min="0" max="120" className="form-input" value={sysForm.idle_sleep_minutes} onChange={e => setSysForm({ ...sysForm, idle_sleep_minutes: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }} />
+              </div>
+              <div>
+                <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>SLEEP MODE</label>
+                <select className="form-input" value={sysForm.sleep_mode} onChange={e => setSysForm({ ...sysForm, sleep_mode: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }}>
+                  <option value="stop">Stop (Free 100% RAM)</option>
+                  <option value="pause">Pause (cgroups &lt;1ms wake)</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>MAX REQ / MIN (0=∞)</label>
+                <input type="number" min="0" className="form-input" value={sysForm.max_requests_per_min} onChange={e => setSysForm({ ...sysForm, max_requests_per_min: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }} />
+              </div>
+              <div>
+                <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>HARD EGRESS CAP MB (0=∞)</label>
+                <input type="number" min="0" className="form-input" value={sysForm.max_egress_mb} onChange={e => setSysForm({ ...sysForm, max_egress_mb: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }} />
+              </div>
+              <div>
+                <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>BREAKER ACTION</label>
+                <select className="form-input" value={sysForm.breaker_action} onChange={e => setSysForm({ ...sysForm, breaker_action: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }}>
+                  <option value="fallback">Fallback Page (503)</option>
+                  <option value="throttle">Throttle (429)</option>
+                  <option value="suspend">Suspend Container</option>
+                </select>
+              </div>
+              <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: '180px 1fr', gap: '10px' }}>
+                <div>
+                  <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>OUTBOUND EGRESS POLICY</label>
+                  <select className="form-input" value={sysForm.egress_mode} onChange={e => setSysForm({ ...sysForm, egress_mode: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }}>
+                    <option value="open">Open (IMDS Blocked)</option>
+                    <option value="allowlist">Allowlist Only</option>
+                    <option value="deny_all">Deny All Outbound</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>ALLOWLISTED DOMAINS / IPS (COMMA-SEPARATED)</label>
+                  <input className="form-input" placeholder="api.stripe.com, api.openai.com" value={sysForm.egress_allowlist} onChange={e => setSysForm({ ...sysForm, egress_allowlist: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }} />
+                </div>
+              </div>
+              <div><button type="submit" className="btn-primary">Save &amp; Apply Guardrails</button></div>
+            </form>
+          </div>
+
+          {/* Canary Traffic Splitting */}
+          {isDynamic && (
+            <div className="inst-panel">
+              <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>Canary Traffic Splitting</h3>
+              <p style={{ margin: '0 0 12px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                Split live traffic between stable and a canary release container (`X-GeoHost-Track: stable|canary`).
+              </p>
+              <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <select className="form-input" value={canaryDepId} onChange={e => setCanaryDepId(e.target.value)} style={{ width: '240px', fontFamily: 'var(--font-mono)' }}>
+                  <option value="">Select release image...</option>
+                  {deployments.filter(d => d.release_path).map(d => (
+                    <option key={d.id} value={d.id}>#{d.id} {d.branch || ''} ({d.status})</option>
+                  ))}
+                </select>
+                <label style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
+                  Weight: {canaryWeight}%
+                  <input type="range" min="1" max="100" value={canaryWeight} onChange={e => setCanaryWeight(e.target.value)} style={{ marginLeft: '8px', verticalAlign: 'middle' }} />
+                </label>
+                <button onClick={() => handleSetCanary()} disabled={!canaryDepId} className="btn-primary">Enable Canary</button>
+                {systems?.canary_weight > 0 && <button onClick={() => handleSetCanary(0)} className="btn-danger">Disable ({systems.canary_weight}%)</button>}
+              </div>
+            </div>
+          )}
+
+          {/* Private Multi-Service Stack (Postgres + Redis) */}
+          <div className="inst-panel">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '15px' }}>Private Stack Services (Zero Public Ports)</h3>
+                <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Co-located PostgreSQL 16 &amp; Redis 7 on an isolated per-project Docker bridge. Credentials auto-encrypt into <code>DATABASE_URL</code> / <code>REDIS_URL</code>.</div>
+              </div>
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button onClick={() => handleProvisionService('postgres')} className="btn-primary">+ PostgreSQL 16</button>
+                <button onClick={() => handleProvisionService('redis')} className="btn-secondary">+ Redis 7</button>
+                {services.some(s => s.service_type === 'postgres') && (
+                  <button onClick={handleBackupPostgres} className="btn-success">Snapshot pg_dump</button>
+                )}
+              </div>
+            </div>
+            {services.length === 0 ? (
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-tertiary)' }}>No private sidecar services attached yet.</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {services.map(s => (
+                  <div key={s.id} className="inst-panel-inset" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
+                      <strong style={{ textTransform: 'uppercase', color: 'var(--accent-primary)' }}>{s.service_type}</strong> · container <code>{s.container_id}</code> · net <code>{s.network_name}</code>
+                    </div>
+                    <button onClick={() => handleRemoveService(s.service_type)} className="btn-danger">Remove</button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {backups.length > 0 && (
+              <div style={{ marginTop: '12px', fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)' }}>
+                <strong>Snapshots:</strong> {backups.map(b => `${b.file_path} (${(b.size_bytes / 1024).toFixed(1)}KB)`).join(' · ')}
+              </div>
+            )}
+          </div>
+
+          {/* Ephemeral PR Preview Environments */}
+          <div className="inst-panel">
+            <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>Ephemeral PR Preview Environments</h3>
+            <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '10px' }}>
+              Enable <code>pull_request</code> events on your GitHub webhook to auto-deploy isolated <code>pr-&lt;num&gt;-{project.subdomain}.geohost.site</code> environments and tear them down on PR close.
+            </div>
+            {previews.length === 0 ? (
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-tertiary)' }}>No active PR preview environments.</div>
+            ) : previews.map(pr => (
+              <div key={pr.id} className="inst-panel-inset" style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
+                <span>PR #{pr.pr_number} ({pr.repo_branch})</span>
+                <a href={`https://${pr.subdomain}.geohost.site`} target="_blank" rel="noreferrer">{pr.subdomain}.geohost.site ↗</a>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ENV VARS */}
+      {tab === 'env' && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '16px' }}>
+          <div className="inst-panel">
+            <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>Encrypted Environment Variables</h3>
+            <p style={{ margin: '0 0 14px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+              Encrypted at rest using AES-256-GCM. Values are write-only, injected into container memory, and automatically redacted from build/runtime logs.
+            </p>
+            <form onSubmit={handleAddEnv} style={{ display: 'grid', gridTemplateColumns: '1fr 1.5fr auto', gap: '8px', marginBottom: '16px' }}>
+              <input className="form-input" placeholder="DATABASE_URL" value={newEnvKey} onChange={e => setNewEnvKey(e.target.value.toUpperCase())} style={{ fontFamily: 'var(--font-mono)' }} required />
+              <input className="form-input" type="password" placeholder="secret value" value={newEnvVal} onChange={e => setNewEnvVal(e.target.value)} style={{ fontFamily: 'var(--font-mono)' }} required />
+              <button type="submit" className="btn-primary">Save</button>
+            </form>
+            <div className="inst-table-container">
+              <table className="inst-table">
+                <thead><tr><th>Key</th><th>Value</th><th>Updated</th><th style={{ textAlign: 'right' }}>Action</th></tr></thead>
+                <tbody>
+                  {envVars.length === 0 ? <tr><td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>No environment variables configured.</td></tr> : envVars.map(v => (
+                    <tr key={v.id}>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{v.key}</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>•••••••••••• (AES-256-GCM)</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-tertiary)' }}>{new Date(v.updated_at).toLocaleString()}</td>
+                      <td style={{ textAlign: 'right' }}><button onClick={() => handleDeleteEnv(v.key)} className="btn-danger">Delete</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div className="inst-panel">
+            <h4 style={{ margin: '0 0 8px 0', fontSize: '13px' }}>Bulk Import (.env format)</h4>
+            <textarea className="form-input" rows={4} placeholder={'API_KEY=abc123\nNODE_ENV=production'} value={bulkEnv} onChange={e => setBulkEnv(e.target.value)} style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', marginBottom: '10px' }} />
+            <button onClick={handleBulkEnv} disabled={!bulkEnv.trim()} className="btn-secondary">Import Variables</button>
+          </div>
+        </div>
+      )}
+
+      {/* CUSTOM DOMAINS */}
+      {tab === 'domains' && (
+        <div className="inst-panel">
+          <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>Custom Domains &amp; On-Demand TLS</h3>
+          <p style={{ margin: '0 0 14px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+            Point your domain CNAME to <code>{project.subdomain}.geohost.site</code> and verify ownership via DNS TXT record. Verified domains are automatically authorized for Caddy On-Demand TLS (DNS-only) or Cloudflare for SaaS.
+          </p>
+          <form onSubmit={handleAddDomain} style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
+            <input className="form-input" placeholder="app.example.com" value={newDomain} onChange={e => setNewDomain(e.target.value)} style={{ fontFamily: 'var(--font-mono)' }} required />
+            <button type="submit" className="btn-primary">Add Domain</button>
+          </form>
+          {domains.length === 0 ? (
+            <div style={{ color: 'var(--text-tertiary)', fontSize: '12px', fontFamily: 'var(--font-mono)' }}>No custom domains added yet.</div>
+          ) : domains.map(d => (
+            <div key={d.id} className="inst-panel-inset" style={{ marginBottom: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <div>
+                  <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '13px' }}>{d.domain}</strong>{' '}
+                  <StatusBadge status={d.status === 'verified' ? 'approved' : 'pending'} />
+                </div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {d.status !== 'verified' ? (
+                    <button onClick={() => handleVerifyDomain(d.id)} className="btn-success">Verify DNS</button>
+                  ) : (
+                    <button onClick={() => handleAuthorizeSSL(d.id)} className="btn-secondary">Check TLS Auth</button>
+                  )}
+                  <button onClick={() => handleDeleteDomain(d.id)} className="btn-danger">Remove</button>
+                </div>
+              </div>
+              {d.status !== 'verified' && (
+                <div style={{ marginTop: '10px', fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', background: '#0b0b0a', padding: '10px', borderRadius: 'var(--radius-sm)' }}>
+                  TXT Record Host: <code>_geohost-verify.{d.domain}</code><br />
+                  TXT Record Value: <code>geohost-verify={d.verification_token}</code>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* RUNTIME */}
+      {tab === 'runtime' && isDynamic && (
+        <div className="inst-panel">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '15px' }}>Container Runtime</h3>
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                ID: {project.runtime_container_id || 'none'} · Port: 127.0.0.1:{project.runtime_port || '—'} → {project.container_port} · State: {project.runtime_status}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <button onClick={() => handleRuntimeAction('start')} className="btn-success">Start</button>
+              <button onClick={() => handleRuntimeAction('restart')} className="btn-secondary">Restart</button>
+              <button onClick={() => handleRuntimeAction('stop')} className="btn-danger">Stop</button>
+              <button onClick={() => handleRuntimeAction('logs')} className="btn-secondary">↻ Logs</button>
+            </div>
+          </div>
+          <pre style={{ background: '#0b0b0a', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', padding: '12px', fontFamily: 'var(--font-mono)', fontSize: '11px', maxHeight: '360px', overflowY: 'auto', margin: 0, whiteSpace: 'pre-wrap' }}>
+            {runtimeLogs || 'Click "Logs" to fetch container stdout/stderr.'}
+          </pre>
+        </div>
+      )}
+
+      {/* SETTINGS */}
+      {tab === 'settings' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <form onSubmit={handleSaveSettings} className="inst-panel" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <h3 style={{ margin: 0, fontSize: '15px' }}>Build &amp; Routing Configuration</h3>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <div>
+                <label style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>GIT BRANCH</label>
+                <input className="form-input" value={settingsForm.repo_branch} onChange={e => setSettingsForm({ ...settingsForm, repo_branch: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>ROOT DIR</label>
+                <input className="form-input" value={settingsForm.root_dir} onChange={e => setSettingsForm({ ...settingsForm, root_dir: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>INSTALL CMD</label>
+                <input className="form-input" value={settingsForm.install_command} onChange={e => setSettingsForm({ ...settingsForm, install_command: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>BUILD CMD</label>
+                <input className="form-input" value={settingsForm.build_command} onChange={e => setSettingsForm({ ...settingsForm, build_command: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }} />
+              </div>
+              {isDynamic ? (
+                <>
+                  <div>
+                    <label style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>START CMD</label>
+                    <input className="form-input" value={settingsForm.start_command} onChange={e => setSettingsForm({ ...settingsForm, start_command: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }} />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>CONTAINER PORT</label>
+                    <input className="form-input" type="number" value={settingsForm.container_port} onChange={e => setSettingsForm({ ...settingsForm, container_port: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }} />
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <label style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>OUTPUT DIR</label>
+                  <input className="form-input" value={settingsForm.output_dir} onChange={e => setSettingsForm({ ...settingsForm, output_dir: e.target.value })} style={{ fontFamily: 'var(--font-mono)', marginTop: '4px' }} />
+                </div>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '20px', fontSize: '12px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <input type="checkbox" checked={settingsForm.auto_deploy} onChange={e => setSettingsForm({ ...settingsForm, auto_deploy: e.target.checked })} />
+                Auto-deploy on GitHub push
+              </label>
+              {!isDynamic && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <input type="checkbox" checked={settingsForm.spa_fallback} onChange={e => setSettingsForm({ ...settingsForm, spa_fallback: e.target.checked })} />
+                  SPA fallback (index.html)
+                </label>
+              )}
+            </div>
+            <div><button type="submit" className="btn-primary">Save Settings</button></div>
+          </form>
+
+          <div className="inst-panel">
+            <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>GitHub Push &amp; PR Preview Webhook</h3>
+            <p style={{ margin: '0 0 10px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+              Endpoint: <code>https://geohost.site/webhooks/github/{project.id}</code> (events: <code>push</code>, <code>pull_request</code>; HMAC-SHA256 verified).
+            </p>
+            <button onClick={handleRotateWebhook} className="btn-secondary">Generate / Rotate Webhook Secret</button>
+            {webhookInfo && (
+              <div style={{ marginTop: '10px', background: '#0b0b0a', padding: '10px', borderRadius: 'var(--radius-sm)', fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                URL: <code>{webhookInfo.webhook_url}</code><br />
+                Secret (copy now): <strong style={{ color: 'var(--accent-primary)' }}>{webhookInfo.webhook_secret}</strong>
+              </div>
+            )}
+          </div>
+
+          <div className="inst-panel" style={{ borderColor: 'var(--state-danger-border)' }}>
+            <h3 style={{ margin: '0 0 6px 0', fontSize: '15px', color: 'var(--state-danger)' }}>Danger Zone</h3>
+            <p style={{ margin: '0 0 12px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+              Permanently deletes this project, all deployment history, custom domains, env vars, sidecar databases, and running containers.
+            </p>
+            <button onClick={handleDeleteProject} className="btn-danger">Delete Project Permanently</button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

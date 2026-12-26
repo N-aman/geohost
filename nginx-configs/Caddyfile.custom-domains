@@ -1,0 +1,25 @@
+# GeoHost v4.0 — Caddy On-Demand TLS Configuration (DNS-only / Grey-Cloud Custom Domains)
+#
+# Use this when pointing custom domain CNAMEs directly to your origin IP (DNS-only).
+# NOTE: If traffic is proxied through Cloudflare Tunnel (orange cloud), Cloudflare
+# terminates TLS at its edge — use Cloudflare for SaaS instead of On-Demand TLS.
+#
+# Caddy calls /internal/verify-custom-domain?domain=<host> before issuing any cert,
+# returning 200 ONLY for verified custom domains whose owning project is approved.
+{
+    email admin@geohost.site
+    on_demand_tls {
+        ask http://127.0.0.1:8080/internal/verify-custom-domain
+    }
+}
+
+https:// {
+    tls {
+        on_demand
+    }
+
+    reverse_proxy http://127.0.0.1:8081 {
+        header_up X-Forwarded-Host {host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

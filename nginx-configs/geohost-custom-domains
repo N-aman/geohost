@@ -1,0 +1,61 @@
+# Verified Custom Domains Catch-All Server Block
+# Routes any verified custom domain DNS-mapped to this server through the exact
+# same auth_request resolution layer (supports both static and dynamic apps).
+server {
+    listen 80 default_server;
+    server_name _;
+
+    absolute_redirect off;
+
+    location = /internal/resolve {
+        internal;
+        proxy_pass http://127.0.0.1:8080/resolve;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-Host $host;
+        proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
+        proxy_set_header CF-IPCountry $http_cf_ipcountry;
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header X-Referer $http_referer;
+        proxy_set_header X-User-Agent $http_user_agent;
+    }
+
+    location / {
+        auth_request /internal/resolve;
+        auth_request_set $project_id    $upstream_http_x_project_id;
+        auth_request_set $project_type  $upstream_http_x_project_type;
+        auth_request_set $release_dir   $upstream_http_x_release_dir;
+        auth_request_set $upstream_port $upstream_http_x_upstream_port;
+
+        error_page 418 = @dynamic_proxy;
+        if ($project_type = "dynamic") {
+            return 418;
+        }
+
+        root /srv/geohost/data/approved/$release_dir;
+        index index.html;
+        try_files $uri $uri/ /index.html =404;
+
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    }
+
+    location @dynamic_proxy {
+        proxy_pass http://127.0.0.1:$upstream_port;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Project-Id $project_id;
+        proxy_set_header X-Real-IP $http_cf_connecting_ip;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+}

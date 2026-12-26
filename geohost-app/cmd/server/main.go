@@ -1,16 +1,27 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"geohost/internal/analytics"
+	"geohost/internal/breaker"
 	"geohost/internal/cache"
 	"geohost/internal/config"
+	gecrypto "geohost/internal/crypto"
 	"geohost/internal/db"
+	"geohost/internal/deploy"
+	"geohost/internal/edgeproxy"
+	ghclient "geohost/internal/github"
 	"geohost/internal/handlers"
 	"geohost/internal/ratelimit"
+	"geohost/internal/runtime"
 	"geohost/internal/scanner"
 )
 
@@ -26,55 +37,158 @@ func main() {
 	}
 	defer database.Close()
 
-	// High-performance concurrency primitives
-	cacheInstance := cache.NewLRUCache(2000)
-	limiter := ratelimit.NewIPLimiter(100, 50) // 100 capacity, 50 refill/s
+	box, err := gecrypto.NewSecretBox(cfg.EncryptionKey)
+	if err != nil {
+		log.Fatalf("crypto error: %v", err)
+	}
+
+	// Core concurrency & security subsystems
+	cacheInstance := cache.NewLRUCache(4000)
+	limiter := ratelimit.NewIPLimiter(100, 50)
 	collector := analytics.NewCollector(database, 2000, cfg.AnalyticsSecret)
 	defer collector.Close()
 	scannerInstance := scanner.NewSafetyScanner()
 
+	runtimeMgr := runtime.NewManager(runtime.Config{
+		Enabled:      cfg.EnableDocker,
+		Network:      cfg.DockerNetwork,
+		Runtime:      cfg.DockerRuntime,
+		MemoryMB:     cfg.ContainerMemMB,
+		CPUs:         cfg.ContainerCPUs,
+		PIDsLimit:    cfg.ContainerPIDs,
+		BuildTimeout: cfg.BuildTimeout,
+	})
+	gh := ghclient.NewClient(cfg.GitHubClientID, cfg.GitHubClientSecret, cfg.GitHubRedirectURL)
+	deployer := deploy.NewManager(database, cfg, box, cacheInstance, scannerInstance, runtimeMgr, gh)
+	breakerMgr := breaker.NewManager()
+	tunnelHub := runtime.NewTunnelHub()
+	debugMgr := runtime.NewDebugShellManager(runtimeMgr)
+	edgeProxy := edgeproxy.New(database, runtimeMgr, breakerMgr, tunnelHub, cfg.BaseDomain)
+
+	// Background Scale-to-Zero idle container reaper + DNS-drift egress reconciler + Debug Shell TTL reaper
+	reaperCtx, cancelReaper := context.WithCancel(context.Background())
+	defer cancelReaper()
+	deployer.StartAutoSleepReaper(reaperCtx)
+	deployer.StartEgressReconciler(reaperCtx)
+	debugMgr.StartReaper(reaperCtx)
+
 	mux := http.NewServeMux()
 
-	// 1. Internal Subdomain Resolution for Nginx auth_request
+	// Health & Capabilities
+	mux.HandleFunc("/healthz", handlers.HealthzHandler(database))
+	// Caddy On-Demand TLS "ask" endpoint (returns 200 only for verified + approved domains)
+	mux.HandleFunc("/internal/verify-custom-domain", handlers.VerifyCustomDomainAskHandler(database))
+
+	// 1. Internal Subdomain & Custom-Domain Resolution for Nginx auth_request
 	mux.HandleFunc("/resolve", handlers.ResolveHandler(handlers.ResolveDeps{
-		DB:        database,
-		Collector: collector,
-		Cache:     cacheInstance,
-		Limiter:   limiter,
+		DB:         database,
+		Collector:  collector,
+		Cache:      cacheInstance,
+		Limiter:    limiter,
+		Tunnels:    tunnelHub,
+		BaseDomain: cfg.BaseDomain,
 	}))
 
-	// 2. Upload Endpoint (auth-gated, safe extraction, scanning & auto-approval)
+	// 2. Archive Upload Endpoint (zip / tar.gz / tgz, static or dynamic)
 	mux.HandleFunc("/upload", handlers.UploadHandler(handlers.UploadDeps{
 		DB:                database,
 		DataDir:           cfg.DataDir,
 		MaxUploadBytes:    cfg.MaxUploadBytes,
 		MaxExtractedBytes: cfg.MaxExtractedBytes,
+		MaxExtractFiles:   cfg.MaxExtractFiles,
 		Scanner:           scannerInstance,
+		Deployer:          deployer,
 	}))
 
-	// 3. Authentication Endpoints
+	// 3. Authentication & OAuth Endpoints
 	mux.HandleFunc("/login", handlers.LoginHandler(database))
 	mux.HandleFunc("/admin/login", handlers.LoginHandler(database))
 	mux.HandleFunc("/auth/google", handlers.GoogleLoginHandler(database, cfg.GoogleClientID))
 	mux.HandleFunc("/auth/google/client-id", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"client_id": cfg.GoogleClientID})
+		_ = json.NewEncoder(w).Encode(map[string]string{"client_id": cfg.GoogleClientID})
 	})
+
+	ghDeps := handlers.GitHubDeps{
+		DB:       database,
+		Cfg:      cfg,
+		Box:      box,
+		GitHub:   gh,
+		Deployer: deployer,
+	}
+	mux.HandleFunc("/auth/github", handlers.GitHubAuthStartHandler(ghDeps))
+	mux.HandleFunc("/auth/github/callback", handlers.GitHubAuthCallbackHandler(ghDeps))
+	mux.HandleFunc("/webhooks/github", handlers.GitHubWebhookHandler(ghDeps))
+	mux.HandleFunc("/webhooks/github/", handlers.GitHubWebhookHandler(ghDeps))
+
 	mux.HandleFunc("/logout", handlers.LogoutHandler(database))
 	mux.HandleFunc("/me", handlers.MeHandler(database))
 
-	// 4. User Dashboard, Public Gallery & Traffic Analytics
+	// 4. Legacy User Dashboard, Public Gallery & Analytics
 	mux.HandleFunc("/my/projects", handlers.RequireAuth(database, handlers.MyProjectsHandler(database)))
 	mux.HandleFunc("/my/projects/visibility", handlers.RequireAuth(database, handlers.SetProjectVisibilityHandler(database)))
 	mux.HandleFunc("/projects/public", handlers.PublicProjectsHandler(database))
 	mux.HandleFunc("/my/analytics", handlers.RequireAuth(database, handlers.AnalyticsHandler(database)))
 
-	// 5. Public Status Lookup
+	// 5. Public Status Lookup (redacted unless owner/admin)
 	mux.HandleFunc("/status/", handlers.StatusHandler(database))
 
-	// 6. Admin Control Console (Guarded by RequireAdmin)
-	adminDeps := handlers.AdminDeps{DB: database, DataDir: cfg.DataDir}
+	// 6. Full v3 REST API (supports session cookie OR Bearer gh_live_... API tokens)
+	apiDeps := handlers.APIv1Deps{
+		DB:       database,
+		Cfg:      cfg,
+		Box:      box,
+		Cache:    cacheInstance,
+		Deployer: deployer,
+		Runtime:  runtimeMgr,
+		GitHub:   gh,
+		Breaker:  breakerMgr,
+		Tunnels:  tunnelHub,
+		Debug:    debugMgr,
+	}
+	v4Deps := handlers.V4Deps{
+		API:     apiDeps,
+		Breaker: breakerMgr,
+		Tunnels: tunnelHub,
+	}
+	mux.HandleFunc("/api/v1/tunnel/poll", handlers.RequireAPIAuth(database, "deploy", handlers.TunnelPollHandler(v4Deps)))
+	mux.HandleFunc("/api/v1/tunnel/respond", handlers.RequireAPIAuth(database, "deploy", handlers.TunnelRespondHandler(v4Deps)))
+	mux.HandleFunc("/api/v1/tunnel/close", handlers.RequireAPIAuth(database, "deploy", handlers.TunnelCloseHandler(v4Deps)))
+	mux.HandleFunc("/api/v1/tunnel/list", handlers.RequireAPIAuth(database, "read", handlers.TunnelListHandler(v4Deps)))
+	mux.HandleFunc("/api/v1/capabilities", handlers.CapabilitiesHandler(apiDeps))
+	mux.HandleFunc("/api/v1/deploy/archive", handlers.UploadHandler(handlers.UploadDeps{
+		DB:                database,
+		DataDir:           cfg.DataDir,
+		MaxUploadBytes:    cfg.MaxUploadBytes,
+		MaxExtractedBytes: cfg.MaxExtractedBytes,
+		MaxExtractFiles:   cfg.MaxExtractFiles,
+		Scanner:           scannerInstance,
+		Deployer:          deployer,
+	}))
+	mux.HandleFunc("/api/v1/deploy/files", handlers.RequireAPIAuth(database, "deploy", handlers.DeployFilesHandler(apiDeps)))
+	mux.HandleFunc("/api/v1/deploy/inline", handlers.RequireAPIAuth(database, "deploy", handlers.DeployInlineHandler(apiDeps)))
+	mux.HandleFunc("/api/v1/deploy/git", handlers.RequireAPIAuth(database, "deploy", handlers.DeployGitHandler(apiDeps)))
+
+	mux.HandleFunc("/api/v1/projects", handlers.RequireAPIAuth(database, "read", handlers.ProjectsListHandler(apiDeps)))
+	mux.HandleFunc("/api/v1/projects/", handlers.RequireAPIAuth(database, "read", handlers.ProjectRouterHandler(apiDeps)))
+	mux.HandleFunc("/api/v1/deployments/", handlers.RequireAPIAuth(database, "read", handlers.DeploymentRouterHandler(apiDeps)))
+	mux.HandleFunc("/api/v1/tokens", handlers.RequireAPIAuth(database, "read", handlers.APITokensHandler(apiDeps)))
+	mux.HandleFunc("/api/v1/tokens/", handlers.RequireAPIAuth(database, "read", handlers.APITokensHandler(apiDeps)))
+
+	mux.HandleFunc("/api/v1/github/status", handlers.RequireAPIAuth(database, "read", handlers.GitHubStatusHandler(ghDeps)))
+	mux.HandleFunc("/api/v1/github/disconnect", handlers.RequireAPIAuth(database, "read", handlers.GitHubDisconnectHandler(ghDeps)))
+	mux.HandleFunc("/api/v1/github/repos", handlers.RequireAPIAuth(database, "read", handlers.GitHubReposHandler(ghDeps)))
+	mux.HandleFunc("/api/v1/github/branches", handlers.RequireAPIAuth(database, "read", handlers.GitHubBranchesHandler(ghDeps)))
+
+	// 7. Admin Control Console (cache invalidation + container teardown + audit logs)
+	adminDeps := handlers.AdminDeps{
+		DB:      database,
+		DataDir: cfg.DataDir,
+		Cache:   cacheInstance,
+		Runtime: runtimeMgr,
+	}
 	mux.HandleFunc("/admin/projects", handlers.RequireAdmin(database, handlers.ListProjectsHandler(adminDeps)))
+	mux.HandleFunc("/admin/audit-logs", handlers.RequireAdmin(database, handlers.ListAuditLogsHandler(adminDeps)))
 	mux.HandleFunc("/admin/files", handlers.RequireAdmin(database, handlers.ListFilesHandler(adminDeps)))
 	mux.HandleFunc("/admin/preview", handlers.RequireAdmin(database, handlers.PreviewFileHandler(adminDeps)))
 	mux.HandleFunc("/admin/approve", handlers.RequireAdmin(database, handlers.ApproveHandler(adminDeps)))
@@ -83,10 +197,48 @@ func main() {
 	mux.HandleFunc("/admin/unsuspend", handlers.RequireAdmin(database, handlers.UnsuspendHandler(adminDeps)))
 	mux.HandleFunc("/admin/delete", handlers.RequireAdmin(database, handlers.DeleteHandler(adminDeps)))
 
-	log.Printf("geohost server listening on %s (limits: upload %dMB, extracted %dMB)",
-		cfg.ListenAddr, cfg.MaxUploadBytes/(1024*1024), cfg.MaxExtractedBytes/(1024*1024))
+	rc := runtimeMgr.Capabilities()
+	log.Printf("geohost v3.0 listening on %s | upload=%dMB extracted=%dMB | docker=%v runtime=%s | github_oauth=%v",
+		cfg.ListenAddr,
+		cfg.MaxUploadBytes/(1024*1024),
+		cfg.MaxExtractedBytes/(1024*1024),
+		rc.DockerAvailable,
+		rc.ActiveRuntime,
+		gh.Configured(),
+	)
 
-	if err := http.ListenAndServe(cfg.ListenAddr, mux); err != nil {
-		log.Fatalf("server error: %v", err)
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
+	edgeSrv := &http.Server{
+		Addr:              "127.0.0.1:8081",
+		Handler:           edgeProxy,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+
+	go func() {
+		log.Printf("geohost v4.0 dynamic edge proxy listening on 127.0.0.1:8081 (scale-to-zero, canary, circuit breakers, tunnels)")
+		if err := edgeSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("edge proxy error: %v", err)
+		}
+	}()
+
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("server error: %v", err)
+		}
+	}()
+
+	<-stop
+	log.Println("geohost shutting down gracefully...")
+	cancelReaper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = edgeSrv.Shutdown(ctx)
+	_ = srv.Shutdown(ctx)
 }

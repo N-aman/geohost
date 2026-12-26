@@ -41,7 +41,7 @@ export default function Navbar() {
     { label: 'Overview', path: '/' },
     { label: 'Explore', path: '/explore' },
     { label: 'Deploy', path: '/upload' },
-    ...(user ? [{ label: 'My Sites', path: '/dashboard' }] : []),
+    ...(user ? [{ label: 'My Sites', path: '/dashboard' }, { label: 'Settings', path: '/settings' }] : []),
     ...(user?.is_admin ? [{ label: 'Admin', path: '/admin', isAdmin: true }] : []),
   ]
 

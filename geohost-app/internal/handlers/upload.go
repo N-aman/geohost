@@ -2,17 +2,16 @@ package handlers
 
 import (
 	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
+	"strings"
 
 	"geohost/internal/db"
+	"geohost/internal/deploy"
 	"geohost/internal/scanner"
 	"geohost/internal/upload"
 )
@@ -23,19 +22,14 @@ type UploadDeps struct {
 	DataDir           string
 	MaxUploadBytes    int64
 	MaxExtractedBytes int64
+	MaxExtractFiles   int
 	Scanner           *scanner.SafetyScanner
+	Deployer          *deploy.Manager
 }
 
-type uploadResponse struct {
-	Status    string `json:"status"` // "approved" or "pending"
-	ProjectID int64  `json:"project_id"`
-	Subdomain string `json:"subdomain"`
-	Score     int    `json:"score"`
-	Message   string `json:"message"`
-}
-
-// UploadHandler processes zip uploads, enforces user authentication, runs
-// automated safety scanning, and auto-approves safe projects or queues suspicious ones.
+// UploadHandler processes .zip / .tar.gz / .tgz uploads (static or dynamic),
+// supporting both session cookies and Bearer API tokens, fixing legacy field
+// mismatches ("file" and "site"), honoring is_public, and recording versioned deployments.
 func UploadHandler(deps UploadDeps) http.HandlerFunc {
 	if deps.Scanner == nil {
 		deps.Scanner = scanner.NewSafetyScanner()
@@ -43,182 +37,211 @@ func UploadHandler(deps UploadDeps) http.HandlerFunc {
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
 
-		// 1. Enforce authentication: only logged-in users can upload
-		cookie, err := r.Cookie(sessionCookieName)
-		if err != nil {
-			http.Error(w, "authentication required: please sign in to upload", http.StatusUnauthorized)
+		// 1. Authenticate via session cookie OR Bearer API token
+		userID, scopes, method, ok := AuthenticateRequest(deps.DB, r)
+		if !ok {
+			WriteJSONError(w, http.StatusUnauthorized, "authentication required: please sign in to upload")
 			return
 		}
-		userID, err := deps.DB.ValidateSession(cookie.Value)
-		if err != nil {
-			http.Error(w, "authentication required: invalid or expired session", http.StatusUnauthorized)
+		if method == "cookie" && !VerifySameOrigin(r) {
+			WriteJSONError(w, http.StatusForbidden, "cross-origin request blocked")
+			return
+		}
+		if !hasScope(scopes, "deploy") {
+			WriteJSONError(w, http.StatusForbidden, "token missing deploy scope")
 			return
 		}
 
-		// 2. Request body cap (e.g. 50MB)
+		// 2. Request body cap
 		r.Body = http.MaxBytesReader(w, r.Body, deps.MaxUploadBytes)
 
-		subdomain := r.FormValue("subdomain")
+		subdomain := strings.ToLower(strings.TrimSpace(r.FormValue("subdomain")))
 		if !db.ValidSubdomain(subdomain) {
-			http.Error(w, "invalid subdomain format: 3-63 lowercase alphanumeric characters or hyphens", http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "invalid subdomain format: 3-63 lowercase alphanumeric characters or hyphens")
 			return
 		}
 
-		// 3. Subdomain collision check
+		projectType := strings.ToLower(strings.TrimSpace(r.FormValue("project_type")))
+		if projectType != "dynamic" {
+			projectType = "static"
+		}
+
+		isPublic := true
+		if v := strings.TrimSpace(r.FormValue("is_public")); v == "0" || strings.EqualFold(v, "false") {
+			isPublic = false
+		}
+
+		// 3. Quota check & collision check
 		existing, err := deps.DB.GetProjectBySubdomain(subdomain)
 		if err != nil {
 			log.Printf("upload: subdomain lookup failed: %v", err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
+			WriteJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 		if existing != nil {
-			http.Error(w, "subdomain already taken", http.StatusConflict)
+			WriteJSONError(w, http.StatusConflict, "subdomain already taken")
 			return
 		}
 
-		// 4. Extract site archive
-		file, _, err := r.FormFile("site")
+		if deps.Deployer != nil && deps.Deployer.Cfg.MaxProjectsPerUser > 0 {
+			if cnt, err := deps.DB.CountProjectsByOwner(userID); err == nil && cnt >= deps.Deployer.Cfg.MaxProjectsPerUser {
+				WriteJSONError(w, http.StatusForbidden, fmt.Sprintf("project quota reached (%d max)", deps.Deployer.Cfg.MaxProjectsPerUser))
+				return
+			}
+		}
+
+		// 4. Read uploaded file (support both "file" from Upload.jsx and legacy "site")
+		file, header, err := r.FormFile("file")
 		if err != nil {
-			http.Error(w, "missing 'site' file field", http.StatusBadRequest)
-			return
+			file, header, err = r.FormFile("site")
+			if err != nil {
+				WriteJSONError(w, http.StatusBadRequest, "missing 'file' archive field")
+				return
+			}
 		}
 		defer file.Close()
 
 		tempQuarantineID, err := randomHexName(8)
 		if err != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
+			WriteJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 
-		tempQuarantineDir := filepath.Join(deps.DataDir, "quarantine", "tmp_"+tempQuarantineID)
-		if err := os.MkdirAll(tempQuarantineDir, 0o755); err != nil {
-			log.Printf("upload: creating temp quarantine dir failed: %v", err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
+		tempDir := filepath.Join(deps.DataDir, "quarantine", "tmp_"+tempQuarantineID)
+		if err := os.MkdirAll(tempDir, 0o755); err != nil {
+			WriteJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		defer os.RemoveAll(tempQuarantineDir)
+		removeTemp := true
+		defer func() {
+			if removeTemp {
+				_ = os.RemoveAll(tempDir)
+			}
+		}()
 
-		zipPath, err := saveUploadToTemp(tempQuarantineDir, file)
+		origName := header.Filename
+		ext := ".zip"
+		if strings.HasSuffix(strings.ToLower(origName), ".tar.gz") {
+			ext = ".tar.gz"
+		} else if strings.HasSuffix(strings.ToLower(origName), ".tgz") {
+			ext = ".tgz"
+		}
+		archivePath := filepath.Join(tempDir, "payload"+ext)
+		if err := saveStreamToPath(archivePath, file); err != nil {
+			WriteJSONError(w, http.StatusBadRequest, "upload failed to save")
+			return
+		}
+
+		extractDir := filepath.Join(tempDir, "extracted")
+		if err := os.MkdirAll(extractDir, 0o755); err != nil {
+			WriteJSONError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+
+		mode := upload.ModeStatic
+		if projectType == "dynamic" {
+			mode = upload.ModeSource
+		}
+		result, err := upload.SafeExtractAuto(archivePath, origName, extractDir, deps.MaxExtractedBytes, deps.MaxExtractFiles, mode)
 		if err != nil {
-			log.Printf("upload: saving raw upload failed: %v", err)
-			http.Error(w, "upload failed to save", http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "archive failed validation: "+err.Error())
 			return
 		}
+		_ = upload.StripSingleTopFolder(extractDir)
 
-		result, err := upload.SafeExtract(zipPath, tempQuarantineDir, deps.MaxExtractedBytes)
+		sourceType := "zip"
+		if ext == ".tar.gz" || ext == ".tgz" {
+			sourceType = "targz"
+		}
+
+		// Create project record
+		projectID, err := deps.DB.CreateProject(db.CreateProjectParams{
+			OwnerID:     &userID,
+			Subdomain:   subdomain,
+			ProjectType: projectType,
+			SourceType:  sourceType,
+			IsPublic:    isPublic,
+			SPAFallback: true,
+			Status:      "pending",
+			ScanScore:   100,
+		})
 		if err != nil {
-			log.Printf("upload: extraction rejected for %s: %v", subdomain, err)
-			http.Error(w, "archive failed validation: "+err.Error(), http.StatusBadRequest)
+			WriteJSONError(w, http.StatusInternalServerError, "failed to record project")
 			return
 		}
 
-		// 5. Must have index.html at root
-		if _, err := os.Stat(filepath.Join(tempQuarantineDir, "index.html")); err != nil {
-			http.Error(w, "archive must contain index.html at its root", http.StatusBadRequest)
-			return
-		}
-
-		// 6. Automated Safety Scan
-		report, err := deps.Scanner.ScanDirectory(tempQuarantineDir)
+		deployID, err := deps.DB.CreateDeployment(db.Deployment{
+			ProjectID:   projectID,
+			Source:      sourceType,
+			Status:      "queued",
+			TriggeredBy: &userID,
+		})
 		if err != nil {
-			log.Printf("upload: safety scan error for %s: %v", subdomain, err)
-			http.Error(w, "security scanning error", http.StatusInternalServerError)
+			WriteJSONError(w, http.StatusInternalServerError, "failed to create deployment record")
 			return
 		}
 
-		// If critical threats found (malware, cryptominer, phishing): reject immediately
-		if report.Decision == scanner.DecisionAutoReject {
-			log.Printf("upload: project %s auto-rejected by scanner: %s (score %d)", subdomain, report.BlockReason, report.Score)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]any{
-				"error":        "Security policy violation",
-				"block_reason": report.BlockReason,
-				"score":        report.Score,
-				"findings":     report.Findings,
+		project, _ := deps.DB.GetProjectDetail(projectID)
+		deps.DB.RecordAuditLog(&projectID, "project.created", &userID, fmt.Sprintf("subdomain=%s type=%s source=%s", subdomain, projectType, sourceType))
+
+		// Dynamic app deployment runs asynchronously inside isolated Docker container
+		if projectType == "dynamic" && deps.Deployer != nil {
+			removeTemp = false
+			deps.Deployer.DeployDynamicAsync(project, deployID, extractDir, tempDir, result.TotalBytes, &userID)
+			WriteJSON(w, http.StatusAccepted, map[string]any{
+				"status":        "building",
+				"project_id":    projectID,
+				"deployment_id": deployID,
+				"subdomain":     subdomain,
+				"project_type":  "dynamic",
+				"message":       "Dynamic app queued for security scan and isolated container build",
 			})
 			return
 		}
 
-		// 7. Persist project in database
-		projectID, err := deps.DB.CreatePendingProject(subdomain, &userID, report.Score, report.ToJSON())
-		if err != nil {
-			log.Printf("upload: database error for %s: %v", subdomain, err)
-			http.Error(w, "failed to record project", http.StatusInternalServerError)
-			return
-		}
-
-		// Move from temp quarantine to official project quarantine directory
-		projQuarantineDir := filepath.Join(deps.DataDir, "quarantine", strconv.FormatInt(projectID, 10))
-		_ = os.RemoveAll(projQuarantineDir)
-		if err := os.Rename(tempQuarantineDir, projQuarantineDir); err != nil {
-			log.Printf("upload: rename to quarantine failed: %v", err)
-			http.Error(w, "internal filesystem error", http.StatusInternalServerError)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-
-		// 8. Auto-Approve or Queue for Manual Review
-		if report.Decision == scanner.DecisionAutoApprove {
-			// Auto-approve: move files directly to approved/ and update status
-			approvedDir := filepath.Join(deps.DataDir, "approved", strconv.FormatInt(projectID, 10))
-			_ = os.RemoveAll(approvedDir)
-			if err := os.Rename(projQuarantineDir, approvedDir); err != nil {
-				log.Printf("upload: moving to approved failed for %d: %v", projectID, err)
-			} else {
-				_ = deps.DB.AutoApproveProject(projectID)
-				log.Printf("upload: project %d (%s) AUTO-APPROVED (score: %d, files: %d, bytes: %d)",
-					projectID, subdomain, report.Score, result.FilesExtracted, result.TotalBytes)
-
-				w.WriteHeader(http.StatusCreated)
-				json.NewEncoder(w).Encode(uploadResponse{
-					Status:    "approved",
-					ProjectID: projectID,
-					Subdomain: subdomain,
-					Score:     report.Score,
-					Message:   fmt.Sprintf("Site auto-approved! Live at https://%s.geohost.site", subdomain),
+		// Static archive deployment (synchronous scan + instant publish!)
+		if deps.Deployer != nil {
+			res, err := deps.Deployer.ProcessStaticWorkspace(project, deployID, extractDir, result.TotalBytes, &userID, sourceType)
+			if err != nil {
+				_ = deps.DB.DeleteProjectForce(projectID)
+				WriteJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if res.Status == "rejected" {
+				_ = deps.DB.DeleteProjectForce(projectID)
+				WriteJSON(w, http.StatusBadRequest, map[string]any{
+					"error":        "Security policy violation",
+					"block_reason": res.Message,
+					"score":        res.Score,
+					"scan_score":   res.Score,
+					"findings":     res.Findings,
 				})
 				return
 			}
+			code := http.StatusCreated
+			if res.Status == "pending" {
+				code = http.StatusAccepted
+			}
+			WriteJSON(w, code, res)
+			return
 		}
 
-		// Manual Review Required
-		log.Printf("upload: project %d (%s) QUEUED FOR REVIEW (score: %d, files: %d, bytes: %d)",
-			projectID, subdomain, report.Score, result.FilesExtracted, result.TotalBytes)
-
-		w.WriteHeader(http.StatusAccepted)
-		json.NewEncoder(w).Encode(uploadResponse{
-			Status:    "pending",
-			ProjectID: projectID,
-			Subdomain: subdomain,
-			Score:     report.Score,
-			Message:   fmt.Sprintf("Uploaded, pending admin review (project id %d)", projectID),
-		})
+		WriteJSONError(w, http.StatusInternalServerError, "deploy manager not configured")
 	}
 }
 
-func saveUploadToTemp(dir string, src io.Reader) (string, error) {
-	name, err := randomHexName(16)
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, name+".zip")
-
+func saveStreamToPath(path string, src io.Reader) error {
 	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer out.Close()
-
-	if _, err := io.Copy(out, src); err != nil {
-		return "", err
-	}
-	return path, nil
+	_, err = io.Copy(out, src)
+	return err
 }
 
 func randomHexName(n int) (string, error) {
@@ -226,5 +249,5 @@ func randomHexName(n int) (string, error) {
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(b), nil
+	return fmt.Sprintf("%x", b), nil
 }

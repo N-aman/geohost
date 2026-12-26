@@ -1,8 +1,11 @@
+# Wildcard user site server block (*.geohost.site)
+# SECURITY: Control-plane routes (/admin, /login, /upload, /api) are intentionally
+# NOT proxied on user subdomains so tenant apps can use any path safely and cannot
+# share origin/endpoints with the GeoHost control plane.
 server {
     listen 80;
     server_name "~^(?<subdomain>[a-z0-9-]{3,63})\.geohost\.site$";
 
-    client_max_body_size 55m;
     absolute_redirect off;
 
     location = /internal/resolve {
@@ -10,7 +13,7 @@ server {
         proxy_pass http://127.0.0.1:8080/resolve;
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
-        proxy_set_header X-Original-Host $subdomain;
+        proxy_set_header X-Original-Host $host;
 
         # Forward Cloudflare visitor context to Go analytics engine
         proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
@@ -22,37 +25,44 @@ server {
 
     location / {
         auth_request /internal/resolve;
-        auth_request_set $project_id $upstream_http_x_project_id;
+        auth_request_set $project_id    $upstream_http_x_project_id;
+        auth_request_set $project_type  $upstream_http_x_project_type;
+        auth_request_set $release_dir   $upstream_http_x_release_dir;
+        auth_request_set $upstream_port $upstream_http_x_upstream_port;
 
-        root /srv/geohost/data/approved/$project_id;
+        # Route dynamic containerized apps directly to isolated loopback port
+        error_page 418 = @dynamic_proxy;
+        if ($project_type = "dynamic") {
+            return 418;
+        }
+
+        # Static sites: zero Go process file I/O — served directly by Nginx at C speed
+        root /srv/geohost/data/approved/$release_dir;
         index index.html;
         try_files $uri $uri/ /index.html =404;
 
         add_header X-Frame-Options "SAMEORIGIN" always;
         add_header X-Content-Type-Options "nosniff" always;
-
-        # Enforce security baseline Content-Security-Policy on all user-hosted sites
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: blob:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: blob:; connect-src 'self' https: wss:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';" always;
     }
 
-    location /login {
-        limit_req zone=login_limit burst=3 nodelay;
-        proxy_pass http://127.0.0.1:8080/login;
-    }
-    location /logout {
-        proxy_pass http://127.0.0.1:8080/logout;
-    }
-    location /admin/ {
-        proxy_pass http://127.0.0.1:8080/admin/;
-    }
-    location /status/ {
-        proxy_pass http://127.0.0.1:8080/status/;
-    }
-    location /upload {
-        limit_req zone=upload_limit burst=3 nodelay;
-        proxy_pass http://127.0.0.1:8080/upload;
-    }
-    location /admin/files {
-        proxy_pass http://127.0.0.1:8080/admin/files;
+    location @dynamic_proxy {
+        proxy_pass http://127.0.0.1:$upstream_port;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Project-Id $project_id;
+        proxy_set_header X-Real-IP $http_cf_connecting_ip;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     }
 }

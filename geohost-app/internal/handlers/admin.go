@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,14 +11,47 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"geohost/internal/cache"
 	"geohost/internal/db"
+	"geohost/internal/runtime"
 )
 
 // AdminDeps bundles dependencies for admin-only handlers.
 type AdminDeps struct {
 	DB      *db.DB
 	DataDir string
+	Cache   *cache.LRUCache
+	Runtime *runtime.Manager
+}
+
+func (d AdminDeps) invalidate(projectID int64) {
+	if d.Cache == nil || d.DB == nil {
+		return
+	}
+	if p, err := d.DB.GetProjectByID(projectID); err == nil && p != nil {
+		d.Cache.Remove("subdomain:" + strings.ToLower(p.Subdomain))
+	}
+	if domains, err := d.DB.ListCustomDomains(projectID); err == nil {
+		for _, cd := range domains {
+			d.Cache.Remove("domain:" + strings.ToLower(cd.Domain))
+		}
+	}
+}
+
+func (d AdminDeps) stopContainerIfDynamic(projectID int64) {
+	if d.Runtime == nil || d.DB == nil {
+		return
+	}
+	p, err := d.DB.GetProjectDetail(projectID)
+	if err != nil || p == nil || p.RuntimeContainerID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = d.Runtime.StopAndRemove(ctx, p.RuntimeContainerID)
+	_ = d.DB.SetProjectRuntime(projectID, "", 0, "stopped")
 }
 
 type projectActionRequest struct {
@@ -25,57 +59,58 @@ type projectActionRequest struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-// ApproveHandler moves a project's files from quarantine to approved and flips its status.
+// ApproveHandler moves a project's files from quarantine to approved, creates the atomic
+// current release link, invalidates LRU cache, and logs to audit_log.
 func ApproveHandler(deps AdminDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-
 		var req projectActionRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid request body", http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-
 		if err := deps.DB.ApproveProject(req.ProjectID); err != nil {
 			if errors.Is(err, db.ErrProjectNotPending) {
-				http.Error(w, "project is not pending", http.StatusConflict)
+				WriteJSONError(w, http.StatusConflict, "project is not pending")
 				return
 			}
 			log.Printf("admin: approve failed for project %d: %v", req.ProjectID, err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
+			WriteJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 
 		idStr := strconv.FormatInt(req.ProjectID, 10)
 		src := filepath.Join(deps.DataDir, "quarantine", idStr)
 		dst := filepath.Join(deps.DataDir, "approved", idStr)
-
-		if err := os.Rename(src, dst); err != nil {
-			log.Printf("CRITICAL: project %d approved in DB but file move failed: %v", req.ProjectID, err)
-			http.Error(w, "approved but file move failed, contact admin", http.StatusInternalServerError)
-			return
+		if _, err := os.Stat(src); err == nil {
+			_ = os.RemoveAll(dst)
+			if err := os.Rename(src, dst); err != nil {
+				log.Printf("CRITICAL: project %d approved in DB but file move failed: %v", req.ProjectID, err)
+				WriteJSONError(w, http.StatusInternalServerError, "approved but file move failed")
+				return
+			}
 		}
 
-		log.Printf("admin: project %d approved and moved to %s", req.ProjectID, dst)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"success": true, "message": fmt.Sprintf("project %d approved", req.ProjectID)})
+		actor := GetUserIDFromContext(r)
+		deps.invalidate(req.ProjectID)
+		deps.DB.RecordAuditLog(&req.ProjectID, "admin.approve", &actor, "")
+		WriteJSON(w, http.StatusOK, map[string]any{"success": true, "message": fmt.Sprintf("project %d approved", req.ProjectID)})
 	}
 }
 
-// RejectHandler marks a project rejected. Can reject a pending project or an already approved/suspended project.
+// RejectHandler marks a project rejected, removes files & containers, invalidates cache, and audits.
 func RejectHandler(deps AdminDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-
 		var req projectActionRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid request body", http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
 		if req.Reason == "" {
@@ -84,104 +119,118 @@ func RejectHandler(deps AdminDeps) http.HandlerFunc {
 
 		p, err := deps.DB.GetProject(req.ProjectID)
 		if err != nil || p == nil {
-			http.Error(w, "project not found", http.StatusNotFound)
+			WriteJSONError(w, http.StatusNotFound, "project not found")
 			return
 		}
 
 		idStr := strconv.FormatInt(req.ProjectID, 10)
-
 		if p.Status == "pending" {
 			if err := deps.DB.RejectProject(req.ProjectID, req.Reason); err != nil {
-				log.Printf("admin: reject failed for pending %d: %v", req.ProjectID, err)
-				http.Error(w, "reject failed", http.StatusInternalServerError)
+				WriteJSONError(w, http.StatusInternalServerError, "reject failed")
 				return
 			}
 			_ = os.RemoveAll(filepath.Join(deps.DataDir, "quarantine", idStr))
 		} else if p.Status == "approved" || p.Status == "suspended" {
 			if err := deps.DB.RejectApprovedProject(req.ProjectID, req.Reason); err != nil {
-				log.Printf("admin: reject failed for approved %d: %v", req.ProjectID, err)
-				http.Error(w, "reject failed", http.StatusInternalServerError)
+				WriteJSONError(w, http.StatusInternalServerError, "reject failed")
 				return
 			}
-			// Remove from approved directory so Nginx immediately returns 404
 			_ = os.RemoveAll(filepath.Join(deps.DataDir, "approved", idStr))
 		} else {
-			http.Error(w, "project is already rejected", http.StatusConflict)
+			WriteJSONError(w, http.StatusConflict, "project is already rejected")
 			return
 		}
 
-		log.Printf("admin: project %d rejected: %s", req.ProjectID, req.Reason)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"success": true, "message": fmt.Sprintf("project %d rejected", req.ProjectID)})
+		actor := GetUserIDFromContext(r)
+		deps.stopContainerIfDynamic(req.ProjectID)
+		deps.invalidate(req.ProjectID)
+		deps.DB.RecordAuditLog(&req.ProjectID, "admin.reject", &actor, req.Reason)
+		WriteJSON(w, http.StatusOK, map[string]any{"success": true, "message": fmt.Sprintf("project %d rejected", req.ProjectID)})
 	}
 }
 
-// SuspendHandler suspends an approved project, taking it offline immediately.
+// SuspendHandler suspends an approved project immediately, stopping containers & invalidating LRU cache.
 func SuspendHandler(deps AdminDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-
 		var req projectActionRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid request body", http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-
 		if err := deps.DB.SuspendProject(req.ProjectID); err != nil {
-			http.Error(w, "suspend failed: "+err.Error(), http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "suspend failed: "+err.Error())
 			return
 		}
 
-		log.Printf("admin: project %d suspended", req.ProjectID)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"success": true, "message": fmt.Sprintf("project %d suspended", req.ProjectID)})
+		actor := GetUserIDFromContext(r)
+		deps.invalidate(req.ProjectID)
+		// Pause running container if dynamic
+		if deps.Runtime != nil {
+			if p, err := deps.DB.GetProjectDetail(req.ProjectID); err == nil && p != nil && p.RuntimeContainerID != "" {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = deps.Runtime.StopContainer(ctx, p.RuntimeContainerID)
+				cancel()
+				_ = deps.DB.SetProjectRuntime(req.ProjectID, p.RuntimeContainerID, p.RuntimePort, "stopped")
+			}
+		}
+		deps.DB.RecordAuditLog(&req.ProjectID, "admin.suspend", &actor, "")
+		WriteJSON(w, http.StatusOK, map[string]any{"success": true, "message": fmt.Sprintf("project %d suspended", req.ProjectID)})
 	}
 }
 
-// UnsuspendHandler restores a suspended project back to approved.
+// UnsuspendHandler restores a suspended project back to approved immediately.
 func UnsuspendHandler(deps AdminDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-
 		var req projectActionRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid request body", http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-
 		if err := deps.DB.UnsuspendProject(req.ProjectID); err != nil {
-			http.Error(w, "unsuspend failed: "+err.Error(), http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "unsuspend failed: "+err.Error())
 			return
 		}
 
-		log.Printf("admin: project %d unsuspended (restored to approved)", req.ProjectID)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"success": true, "message": fmt.Sprintf("project %d unsuspended", req.ProjectID)})
+		actor := GetUserIDFromContext(r)
+		if deps.Runtime != nil {
+			if p, err := deps.DB.GetProjectDetail(req.ProjectID); err == nil && p != nil && p.RuntimeContainerID != "" {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if err := deps.Runtime.StartContainer(ctx, p.RuntimeContainerID); err == nil {
+					_ = deps.DB.SetProjectRuntime(req.ProjectID, p.RuntimeContainerID, p.RuntimePort, "running")
+				}
+				cancel()
+			}
+		}
+		deps.invalidate(req.ProjectID)
+		deps.DB.RecordAuditLog(&req.ProjectID, "admin.unsuspend", &actor, "")
+		WriteJSON(w, http.StatusOK, map[string]any{"success": true, "message": fmt.Sprintf("project %d unsuspended", req.ProjectID)})
 	}
 }
 
-// DeleteHandler permanently removes a rejected or suspended project from DB and filesystem.
+// DeleteHandler permanently removes a rejected or suspended project from DB, disk, cache, and runtime.
 func DeleteHandler(deps AdminDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-
 		var req projectActionRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid request body", http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-
+		deps.invalidate(req.ProjectID)
+		deps.stopContainerIfDynamic(req.ProjectID)
 		if err := deps.DB.DeleteProject(req.ProjectID); err != nil {
-			http.Error(w, "delete failed: "+err.Error(), http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "delete failed: "+err.Error())
 			return
 		}
 
@@ -189,9 +238,9 @@ func DeleteHandler(deps AdminDeps) http.HandlerFunc {
 		_ = os.RemoveAll(filepath.Join(deps.DataDir, "quarantine", idStr))
 		_ = os.RemoveAll(filepath.Join(deps.DataDir, "approved", idStr))
 
-		log.Printf("admin: project %d permanently deleted", req.ProjectID)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"success": true, "message": fmt.Sprintf("project %d permanently deleted", req.ProjectID)})
+		actor := GetUserIDFromContext(r)
+		deps.DB.RecordAuditLog(nil, "admin.delete", &actor, fmt.Sprintf("deleted_project_id=%d", req.ProjectID))
+		WriteJSON(w, http.StatusOK, map[string]any{"success": true, "message": fmt.Sprintf("project %d permanently deleted", req.ProjectID)})
 	}
 }
 
@@ -199,26 +248,36 @@ func DeleteHandler(deps AdminDeps) http.HandlerFunc {
 func ListProjectsHandler(deps AdminDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-
 		status := r.URL.Query().Get("status")
 		if status == "" {
 			status = "pending"
 		}
-
 		projects, err := deps.DB.ListProjectsByStatus(status)
 		if err != nil {
-			log.Printf("admin: listing projects failed: %v", err)
-			http.Error(w, "invalid status or internal error", http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "invalid status or internal error")
 			return
 		}
+		WriteJSON(w, http.StatusOK, projects)
+	}
+}
 
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(projects); err != nil {
-			log.Printf("admin: encoding project list failed: %v", err)
+// ListAuditLogsHandler returns recent security/admin audit entries.
+func ListAuditLogsHandler(deps AdminDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
 		}
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		logs, err := deps.DB.ListAuditLogs(limit)
+		if err != nil {
+			WriteJSONError(w, http.StatusInternalServerError, "failed to load audit logs")
+			return
+		}
+		WriteJSON(w, http.StatusOK, logs)
 	}
 }
 
@@ -227,92 +286,95 @@ type fileEntry struct {
 	Size int64  `json:"size"`
 }
 
+func resolveProjectBrowseRoot(deps AdminDeps, projectID int64) string {
+	idStr := strconv.FormatInt(projectID, 10)
+	dir := filepath.Join(deps.DataDir, "quarantine", idStr)
+	if _, err := os.Stat(dir); err == nil {
+		return dir
+	}
+	if p, err := deps.DB.GetProjectDetail(projectID); err == nil && p != nil && p.StoragePath != "" && p.ProjectType == "static" {
+		candidate := filepath.Join(deps.DataDir, "approved", p.StoragePath)
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate
+		}
+	}
+	return filepath.Join(deps.DataDir, "approved", idStr)
+}
+
 // ListFilesHandler returns file entries for a project.
 func ListFilesHandler(deps AdminDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		idStr := r.URL.Query().Get("project_id")
-		id, err := strconv.ParseInt(idStr, 10, 64)
+		id, err := strconv.ParseInt(r.URL.Query().Get("project_id"), 10, 64)
 		if err != nil || id <= 0 {
-			http.Error(w, "invalid project_id", http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "invalid project_id")
 			return
 		}
-
-		// Look in quarantine first, then approved
-		dir := filepath.Join(deps.DataDir, "quarantine", strconv.FormatInt(id, 10))
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
-			dir = filepath.Join(deps.DataDir, "approved", strconv.FormatInt(id, 10))
-		}
-
+		dir := resolveProjectBrowseRoot(deps, id)
 		var files []fileEntry
 		err = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			if info.IsDir() {
+			if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 				return nil
 			}
 			rel, _ := filepath.Rel(dir, path)
-			files = append(files, fileEntry{Name: rel, Size: info.Size()})
+			files = append(files, fileEntry{Name: filepath.ToSlash(rel), Size: info.Size()})
 			return nil
 		})
 		if err != nil {
-			http.Error(w, "project files not found", http.StatusNotFound)
+			WriteJSONError(w, http.StatusNotFound, "project files not found")
 			return
 		}
 		if files == nil {
 			files = []fileEntry{}
 		}
-
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(files)
+		WriteJSON(w, http.StatusOK, files)
 	}
 }
 
-// PreviewFileHandler safely serves a file from quarantine or approved for the sandboxed admin inspector.
+// PreviewFileHandler safely serves a file from quarantine or approved with symlink containment.
 func PreviewFileHandler(deps AdminDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-
-		idStr := r.URL.Query().Get("project_id")
-		projectID, err := strconv.ParseInt(idStr, 10, 64)
+		projectID, err := strconv.ParseInt(r.URL.Query().Get("project_id"), 10, 64)
 		if err != nil || projectID <= 0 {
-			http.Error(w, "invalid project_id", http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "invalid project_id")
 			return
 		}
-
 		filePath := r.URL.Query().Get("path")
 		if filePath == "" {
 			filePath = "index.html"
 		}
-
-		// Security: prevent path traversal out of project directory
-		cleanPath := filepath.Clean(filePath)
+		cleanPath := filepath.Clean(filepath.FromSlash(filePath))
 		if strings.HasPrefix(cleanPath, "..") || filepath.IsAbs(cleanPath) {
-			http.Error(w, "invalid path traversal", http.StatusForbidden)
+			WriteJSONError(w, http.StatusForbidden, "invalid path traversal")
 			return
 		}
 
-		// Check quarantine first, then approved
-		fullPath := filepath.Join(deps.DataDir, "quarantine", strconv.FormatInt(projectID, 10), cleanPath)
-		if _, err := os.Stat(fullPath); os.IsNotExist(err) {
-			fullPath = filepath.Join(deps.DataDir, "approved", strconv.FormatInt(projectID, 10), cleanPath)
-			if _, err := os.Stat(fullPath); os.IsNotExist(err) {
-				http.Error(w, "file not found", http.StatusNotFound)
-				return
-			}
+		rootDir := resolveProjectBrowseRoot(deps, projectID)
+		rootReal, err := filepath.EvalSymlinks(rootDir)
+		if err != nil {
+			WriteJSONError(w, http.StatusNotFound, "project files not found")
+			return
+		}
+		candidate := filepath.Join(rootReal, cleanPath)
+		targetReal, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			WriteJSONError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		if !strings.HasPrefix(targetReal, rootReal+string(os.PathSeparator)) {
+			WriteJSONError(w, http.StatusForbidden, "path escapes project root")
+			return
 		}
 
-		// Enforce sandboxing headers
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data: blob:; script-src 'self' 'unsafe-inline' https:; style-src 'self' 'unsafe-inline' https:; object-src 'none';")
-
-		http.ServeFile(w, r, fullPath)
+		http.ServeFile(w, r, targetReal)
 	}
 }

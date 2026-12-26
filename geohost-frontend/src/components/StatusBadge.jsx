@@ -8,8 +8,21 @@ export default function StatusBadge({ status }) {
 
   switch (norm) {
     case 'approved':
+    case 'live':
       className = 'badge badge-approved'
       label = 'Live'
+      break
+    case 'building':
+      className = 'badge badge-pending'
+      label = 'Building'
+      break
+    case 'queued':
+      className = 'badge badge-pending'
+      label = 'Queued'
+      break
+    case 'failed':
+      className = 'badge badge-rejected'
+      label = 'Failed'
       break
     case 'rejected':
       className = 'badge badge-rejected'

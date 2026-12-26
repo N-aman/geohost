@@ -35,6 +35,16 @@ func NewClamAVClient() *ClamAVClient {
 	return &ClamAVClient{Network: "tcp", Address: "127.0.0.1:3310", Timeout: 5 * time.Second}
 }
 
+// IsAvailable reports whether the configured clamd daemon is currently reachable.
+func (c *ClamAVClient) IsAvailable() bool {
+	conn, err := net.DialTimeout(c.Network, c.Address, 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 // ScanPath requests clamd to scan a directory on disk.
 // Returns (clean bool, details string, err error).
 // If clamd is offline or not installed, clean is true with an informational message.

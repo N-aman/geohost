@@ -150,6 +150,16 @@ func (d *DB) migrate() error {
 	if err := d.ensureColumn("users", "display_name", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := d.ensureColumn("users", "github_id", "TEXT"); err != nil {
+		return err
+	}
+	if err := d.ensureColumn("users", "github_username", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := d.ensureColumn("users", "github_access_token_enc", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+
 	if err := d.ensureColumn("projects", "is_public", "BOOLEAN NOT NULL DEFAULT 1"); err != nil {
 		return err
 	}
@@ -159,12 +169,168 @@ func (d *DB) migrate() error {
 	if err := d.ensureColumn("projects", "scan_report", "TEXT DEFAULT ''"); err != nil {
 		return err
 	}
+	// v3.0 Platform Columns
+	v3ProjectCols := [][2]string{
+		{"project_type", "TEXT NOT NULL DEFAULT 'static'"},
+		{"source_type", "TEXT NOT NULL DEFAULT 'zip'"},
+		{"repo_full_name", "TEXT NOT NULL DEFAULT ''"},
+		{"repo_url", "TEXT NOT NULL DEFAULT ''"},
+		{"repo_branch", "TEXT NOT NULL DEFAULT 'main'"},
+		{"root_dir", "TEXT NOT NULL DEFAULT ''"},
+		{"build_command", "TEXT NOT NULL DEFAULT ''"},
+		{"install_command", "TEXT NOT NULL DEFAULT ''"},
+		{"start_command", "TEXT NOT NULL DEFAULT ''"},
+		{"output_dir", "TEXT NOT NULL DEFAULT ''"},
+		{"container_port", "INTEGER NOT NULL DEFAULT 3000"},
+		{"runtime_port", "INTEGER NOT NULL DEFAULT 0"},
+		{"runtime_container_id", "TEXT NOT NULL DEFAULT ''"},
+		{"runtime_status", "TEXT NOT NULL DEFAULT 'stopped'"},
+		{"auto_deploy", "BOOLEAN NOT NULL DEFAULT 0"},
+		{"webhook_secret_enc", "TEXT NOT NULL DEFAULT ''"},
+		{"webhook_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"spa_fallback", "BOOLEAN NOT NULL DEFAULT 1"},
+		{"active_deployment_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"updated_at", "TIMESTAMP"},
+	}
+	for _, col := range v3ProjectCols {
+		if err := d.ensureColumn("projects", col[0], col[1]); err != nil {
+			return err
+		}
+	}
+
+	v3Tables := `
+	CREATE TABLE IF NOT EXISTS deployments (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		source TEXT NOT NULL DEFAULT 'zip',
+		status TEXT NOT NULL DEFAULT 'queued',
+		commit_sha TEXT NOT NULL DEFAULT '',
+		commit_msg TEXT NOT NULL DEFAULT '',
+		branch TEXT NOT NULL DEFAULT '',
+		release_path TEXT NOT NULL DEFAULT '',
+		build_logs TEXT NOT NULL DEFAULT '',
+		scan_score INTEGER NOT NULL DEFAULT 100,
+		scan_report TEXT NOT NULL DEFAULT '',
+		file_size_bytes INTEGER NOT NULL DEFAULT 0,
+		error_message TEXT NOT NULL DEFAULT '',
+		is_active BOOLEAN NOT NULL DEFAULT 0,
+		triggered_by INTEGER REFERENCES users(id),
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		finished_at TIMESTAMP
+	);
+
+	CREATE TABLE IF NOT EXISTS project_env_vars (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		key TEXT NOT NULL,
+		value_enc TEXT NOT NULL,
+		is_secret BOOLEAN NOT NULL DEFAULT 1,
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		UNIQUE(project_id, key)
+	);
+
+	CREATE TABLE IF NOT EXISTS custom_domains (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		domain TEXT UNIQUE NOT NULL,
+		verification_token TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'pending',
+		verified_at TIMESTAMP,
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+	);
+
+	CREATE TABLE IF NOT EXISTS api_tokens (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		name TEXT NOT NULL,
+		token_prefix TEXT NOT NULL,
+		token_hash TEXT UNIQUE NOT NULL,
+		scopes TEXT NOT NULL DEFAULT 'deploy,read',
+		last_used_at TIMESTAMP,
+		expires_at TIMESTAMP,
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+	);
+	`
+	if _, err := d.conn.Exec(v3Tables); err != nil {
+		return fmt.Errorf("executing v3 schema: %w", err)
+	}
+
+	// v4.0 Systems Edition columns & tables
+	v4ProjectCols := [][2]string{
+		{"idle_sleep_minutes", "INTEGER NOT NULL DEFAULT 10"},
+		{"sleep_mode", "TEXT NOT NULL DEFAULT 'stop'"},
+		{"last_request_at", "TIMESTAMP"},
+		{"max_requests_per_min", "INTEGER NOT NULL DEFAULT 0"},
+		{"max_egress_mb", "INTEGER NOT NULL DEFAULT 0"},
+		{"breaker_action", "TEXT NOT NULL DEFAULT 'fallback'"},
+		{"breaker_tripped", "BOOLEAN NOT NULL DEFAULT 0"},
+		{"breaker_trip_reason", "TEXT NOT NULL DEFAULT ''"},
+		{"egress_bytes_total", "INTEGER NOT NULL DEFAULT 0"},
+		{"canary_deployment_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"canary_container_id", "TEXT NOT NULL DEFAULT ''"},
+		{"canary_port", "INTEGER NOT NULL DEFAULT 0"},
+		{"canary_weight", "INTEGER NOT NULL DEFAULT 0"},
+		{"egress_mode", "TEXT NOT NULL DEFAULT 'open'"},
+		{"egress_allowlist", "TEXT NOT NULL DEFAULT ''"},
+		{"is_preview", "BOOLEAN NOT NULL DEFAULT 0"},
+		{"parent_project_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"pr_number", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, col := range v4ProjectCols {
+		if err := d.ensureColumn("projects", col[0], col[1]); err != nil {
+			return err
+		}
+	}
+	if err := d.ensureColumn("deployments", "build_manifest", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := d.ensureColumn("custom_domains", "ssl_status", "TEXT NOT NULL DEFAULT 'none'"); err != nil {
+		return err
+	}
+	if err := d.ensureColumn("custom_domains", "ssl_expires_at", "TIMESTAMP"); err != nil {
+		return err
+	}
+
+	v4Tables := `
+	CREATE TABLE IF NOT EXISTS project_services (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		service_type TEXT NOT NULL,
+		container_id TEXT NOT NULL DEFAULT '',
+		container_name TEXT NOT NULL DEFAULT '',
+		network_name TEXT NOT NULL DEFAULT '',
+		db_name TEXT NOT NULL DEFAULT 'app',
+		internal_url_enc TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL DEFAULT 'running',
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+		UNIQUE(project_id, service_type)
+	);
+
+	CREATE TABLE IF NOT EXISTS project_backups (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		service_type TEXT NOT NULL DEFAULT 'postgres',
+		file_path TEXT NOT NULL,
+		size_bytes INTEGER NOT NULL DEFAULT 0,
+		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+	);
+	`
+	if _, err := d.conn.Exec(v4Tables); err != nil {
+		return fmt.Errorf("executing v4 schema: %w", err)
+	}
 
 	indexes := `
 	CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id) WHERE google_id IS NOT NULL AND google_id != '';
+	CREATE UNIQUE INDEX IF NOT EXISTS idx_users_github_id ON users(github_id) WHERE github_id IS NOT NULL AND github_id != '';
 	CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id);
 	CREATE INDEX IF NOT EXISTS idx_projects_status ON projects(status);
 	CREATE INDEX IF NOT EXISTS idx_projects_is_public ON projects(is_public);
+	CREATE INDEX IF NOT EXISTS idx_projects_repo ON projects(repo_full_name) WHERE repo_full_name != '';
+	CREATE INDEX IF NOT EXISTS idx_deployments_project ON deployments(project_id, created_at DESC);
+	CREATE INDEX IF NOT EXISTS idx_custom_domains_project ON custom_domains(project_id);
+	CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
+	CREATE INDEX IF NOT EXISTS idx_audit_log_time ON audit_log(created_at DESC);
 	CREATE INDEX IF NOT EXISTS idx_pv_proj_time ON pageviews(project_id, created_at);
 	`
 	if _, err := d.conn.Exec(indexes); err != nil {

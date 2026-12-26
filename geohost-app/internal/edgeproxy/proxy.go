@@ -1,0 +1,292 @@
+// Package edgeproxy implements the GeoHost v4.0 dynamic edge proxy sitting
+// behind Nginx for dynamic containers and local tunnels. It provides:
+//   - Hard real-time RPM & egress bandwidth circuit breakers with exact byte metering
+//   - Scale-to-zero cold-start interception with singleflight container wake-up
+//   - Weighted Canary traffic splitting (stable vs canary track)
+//   - ngrok-style local CLI reverse tunnel forwarding
+package edgeproxy
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"math/rand"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"geohost/internal/breaker"
+	"geohost/internal/db"
+	"geohost/internal/runtime"
+)
+
+type Proxy struct {
+	DB      *db.DB
+	Runtime *runtime.Manager
+	Breaker *breaker.Manager
+	Tunnels *runtime.TunnelHub
+
+	wakeMu  sync.Mutex
+	waking  map[int64]*wakeCall
+	baseDom string
+}
+
+type wakeCall struct {
+	done chan struct{}
+	err  error
+}
+
+func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *runtime.TunnelHub, baseDomain string) *Proxy {
+	p := &Proxy{
+		DB:      database,
+		Runtime: rt,
+		Breaker: brk,
+		Tunnels: tunnels,
+		waking:  make(map[int64]*wakeCall),
+		baseDom: strings.ToLower(strings.TrimSpace(baseDomain)),
+	}
+	// Restore persisted breaker egress/trip state on startup
+	if seeds, err := database.ListAllBreakerSeeds(); err == nil {
+		for _, s := range seeds {
+			brk.Seed(s.ProjectID, s.EgressBytesTotal, s.BreakerTripped, s.BreakerTripReason)
+		}
+	}
+	return p
+}
+
+type countingWriter struct {
+	http.ResponseWriter
+	bytes int64
+}
+
+func (cw *countingWriter) Write(p []byte) (int, error) {
+	n, err := cw.ResponseWriter.Write(p)
+	atomic.AddInt64(&cw.bytes, int64(n))
+	return n, err
+}
+
+func (cw *countingWriter) Flush() {
+	if fl, ok := cw.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+// ServeHTTP handles dynamic requests forwarded from Nginx via /_edge/proxy/{projectID}/...
+// or tunnel requests forwarded via X-Original-Host.
+func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	origHost := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Host")))
+	if origHost == "" {
+		origHost = strings.ToLower(strings.TrimSpace(r.Host))
+	}
+	if idx := strings.Index(origHost, ":"); idx > 0 {
+		origHost = origHost[:idx]
+	}
+
+	// 1. Check active ngrok-style local CLI tunnel first
+	if p.Tunnels != nil && strings.HasSuffix(origHost, "."+p.baseDom) {
+		sub := strings.TrimSuffix(origHost, "."+p.baseDom)
+		if p.Tunnels.Forward(sub, w, r, 30*time.Second) {
+			return
+		}
+	}
+
+	// 2. Resolve project ID from Nginx X-Project-Id header or query/host
+	projectID, _ := strconv.ParseInt(r.Header.Get("X-Project-Id"), 10, 64)
+	if projectID <= 0 {
+		if route, err := p.resolveHost(origHost); err == nil && route != nil {
+			projectID = route.ID
+		}
+	}
+	if projectID <= 0 {
+		http.Error(w, "project not found", http.StatusBadGateway)
+		return
+	}
+
+	project, err := p.DB.GetProjectDetail(projectID)
+	if err != nil || project == nil {
+		http.Error(w, "project not found", http.StatusNotFound)
+		return
+	}
+	if project.Status != "approved" {
+		http.Error(w, "project offline", http.StatusForbidden)
+		return
+	}
+
+	sysCfg, _ := p.DB.GetSystemsConfig(projectID)
+	if sysCfg == nil {
+		sysCfg = &db.SystemsConfig{ProjectID: projectID, BreakerAction: "fallback"}
+	}
+	pol := breaker.Policy{
+		MaxRequestsPerMin: sysCfg.MaxRequestsPerMin,
+		MaxEgressMB:       sysCfg.MaxEgressMB,
+		Action:            sysCfg.BreakerAction,
+	}
+
+	// 3. Real-Time Cost / RPM / Egress Circuit Breaker check
+	if p.Breaker != nil {
+		allow := p.Breaker.CheckAndCount(projectID, pol)
+		if !allow.Allowed {
+			if allow.NewlyTripped {
+				snap := p.Breaker.Snapshot(projectID)
+				p.DB.SaveBreakerState(projectID, snap.EgressBytes, true, allow.Reason)
+				p.DB.RecordAuditLog(&projectID, "breaker.tripped", nil, allow.Reason)
+				if pol.Action == "suspend" && project.RuntimeContainerID != "" && p.Runtime != nil {
+					go func(cid string) {
+						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						defer cancel()
+						_ = p.Runtime.StopContainer(ctx, cid)
+						_ = p.DB.SetProjectRuntime(projectID, cid, project.RuntimePort, "stopped")
+					}(project.RuntimeContainerID)
+				}
+			}
+			serveCircuitBreakerResponse(w, allow.StatusCode, project.Subdomain, allow.Reason, pol.Action)
+			return
+		}
+	}
+
+	// 4. Scale-to-Zero Cold Start Wake-Up (singleflight coalescing: stop/start OR cgroup pause/unpause)
+	if (project.RuntimeStatus == "sleeping" || project.RuntimeStatus == "paused") && project.RuntimeContainerID != "" && p.Runtime != nil {
+		if err := p.wakeContainer(r.Context(), project); err != nil {
+			log.Printf("edgeproxy: cold-start wake failed for project %d: %v", projectID, err)
+			http.Error(w, "failed waking idle container: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("X-GeoHost-Cold-Start", project.RuntimeStatus+"->woke")
+	}
+
+	// Update idle activity timestamp asynchronously
+	go p.DB.TouchProjectRequest(projectID)
+
+	// 5. Canary Traffic Splitting (weighted routing between stable & canary)
+	targetPort := project.RuntimePort
+	track := "stable"
+	if sysCfg.CanaryPort > 0 && sysCfg.CanaryWeight > 0 {
+		if cookie, err := r.Cookie("geohost_canary"); err == nil && cookie.Value == "1" {
+			targetPort = sysCfg.CanaryPort
+			track = "canary"
+		} else if r.Header.Get("X-GeoHost-Canary") == "1" {
+			targetPort = sysCfg.CanaryPort
+			track = "canary"
+		} else if rand.Intn(100) < sysCfg.CanaryWeight {
+			targetPort = sysCfg.CanaryPort
+			track = "canary"
+		}
+	}
+	if targetPort <= 0 {
+		http.Error(w, "dynamic container upstream unavailable", http.StatusBadGateway)
+		return
+	}
+
+	targetURL, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", targetPort))
+	if err != nil {
+		http.Error(w, "invalid upstream target", http.StatusInternalServerError)
+		return
+	}
+
+	// 6. Reverse proxy with exact egress byte metering
+	cw := &countingWriter{ResponseWriter: w}
+	rp := httputil.NewSingleHostReverseProxy(targetURL)
+	origDirector := rp.Director
+	rp.Director = func(req *http.Request) {
+		origDirector(req)
+		req.Host = origHost
+		req.Header.Set("X-Forwarded-Host", origHost)
+		req.Header.Set("X-GeoHost-Track", track)
+	}
+	rp.ModifyResponse = func(resp *http.Response) error {
+		resp.Header.Set("X-GeoHost-Track", track)
+		return nil
+	}
+	rp.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
+		http.Error(rw, "upstream unreachable: "+proxyErr.Error(), http.StatusBadGateway)
+	}
+	rp.ServeHTTP(cw, r)
+
+	// Record egress bytes after response finishes
+	if p.Breaker != nil {
+		sent := atomic.LoadInt64(&cw.bytes)
+		if sent > 0 {
+			tripped, total := p.Breaker.RecordEgress(projectID, sent, pol)
+			if tripped {
+				p.DB.SaveBreakerState(projectID, total, true, "Hard egress bandwidth cap exceeded")
+				p.DB.RecordAuditLog(&projectID, "breaker.tripped", nil, fmt.Sprintf("egress_bytes=%d", total))
+			} else if total%(256*1024) < sent {
+				// Persist periodically every ~256KB to minimize SQLite write contention
+				go p.DB.SaveBreakerState(projectID, total, false, "")
+			}
+		}
+	}
+}
+
+func (p *Proxy) wakeContainer(ctx context.Context, project *db.ProjectDetail) error {
+	p.wakeMu.Lock()
+	if wc, ok := p.waking[project.ID]; ok {
+		p.wakeMu.Unlock()
+		select {
+		case <-wc.done:
+			return wc.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	wc := &wakeCall{done: make(chan struct{})}
+	p.waking[project.ID] = wc
+	p.wakeMu.Unlock()
+
+	defer func() {
+		p.wakeMu.Lock()
+		delete(p.waking, project.ID)
+		p.wakeMu.Unlock()
+		close(wc.done)
+	}()
+
+	wctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if project.RuntimeStatus == "paused" {
+		log.Printf("edgeproxy: unpausing cgroup-frozen container %s for project %s (#%d)...", project.RuntimeContainerID, project.Subdomain, project.ID)
+		if err := p.Runtime.UnpauseContainer(wctx, project.RuntimeContainerID); err != nil {
+			wc.err = err
+			return err
+		}
+	} else {
+		log.Printf("edgeproxy: waking sleeping container %s for project %s (#%d)...", project.RuntimeContainerID, project.Subdomain, project.ID)
+		if err := p.Runtime.StartContainer(wctx, project.RuntimeContainerID); err != nil {
+			wc.err = err
+			return err
+		}
+		if err := runtime.WaitHealthy(wctx, project.RuntimePort, 25*time.Second); err != nil {
+			wc.err = err
+			return err
+		}
+	}
+	_ = p.DB.SetProjectRuntime(project.ID, project.RuntimeContainerID, project.RuntimePort, "running")
+	p.DB.TouchProjectRequest(project.ID)
+	p.DB.RecordAuditLog(&project.ID, "runtime.cold_start_wake", nil, project.RuntimeStatus+"->running "+project.RuntimeContainerID)
+	return nil
+}
+
+func (p *Proxy) resolveHost(host string) (*db.ResolvedRoute, error) {
+	if strings.HasSuffix(host, "."+p.baseDom) {
+		sub := strings.TrimSuffix(host, "."+p.baseDom)
+		return p.DB.ResolveBySubdomain(sub)
+	}
+	return p.DB.ResolveByCustomDomain(host)
+}
+
+func serveCircuitBreakerResponse(w http.ResponseWriter, status int, subdomain, reason, action string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-GeoHost-Circuit-Breaker", "active")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><title>GeoHost Circuit Breaker</title>
+<style>body{margin:0;background:#111110;color:#f5f5ee;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh}
+.card{max-width:460px;padding:28px;border:1px solid #383d37;border-radius:8px;background:#161716}
+h1{font-size:18px;margin:0 0 8px;color:#f59e0b}p{font-size:13px;color:#a0a59e;line-height:1.5;margin:0}</style></head>
+<body><div class="card"><h1>Traffic Circuit Breaker Triggered (%d)</h1>
+<p><strong>%s</strong> hit its configured hard protection threshold (%s). Action: <code>%s</code>. No runaway overages occurred — the site owner can reset the breaker in the GeoHost dashboard.</p></div></body></html>`,
+		status, subdomain, reason, action)
+}

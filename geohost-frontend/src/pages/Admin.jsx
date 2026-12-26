@@ -7,6 +7,7 @@ import Toast from '../components/Toast'
 export default function Admin() {
   const [tab, setTab] = useState('pending')
   const [projects, setProjects] = useState([])
+  const [auditLogs, setAuditLogs] = useState([])
   const [selectedProject, setSelectedProject] = useState(null)
   const [fileList, setFileList] = useState([])
   const [loading, setLoading] = useState(false)
@@ -17,8 +18,34 @@ export default function Admin() {
   const navigate = useNavigate()
 
   useEffect(() => {
-    loadProjects(tab)
+    if (tab === 'audit') {
+      loadAuditLogs()
+    } else {
+      loadProjects(tab)
+    }
   }, [tab])
+
+  const loadAuditLogs = () => {
+    setLoading(true)
+    setError('')
+    fetch('/admin/audit-logs?limit=150', { credentials: 'include' })
+      .then(res => {
+        if (res.status === 401 || res.status === 403) {
+          navigate('/admin/login?expired=1')
+          throw new Error('Authentication required')
+        }
+        if (!res.ok) throw new Error('Failed to fetch audit logs')
+        return res.json()
+      })
+      .then(data => {
+        setAuditLogs(Array.isArray(data) ? data : [])
+        setLoading(false)
+      })
+      .catch(err => {
+        setError(err.message)
+        setLoading(false)
+      })
+  }
 
   const loadProjects = (status) => {
     setLoading(true)
@@ -160,6 +187,7 @@ export default function Admin() {
     { key: 'approved', label: 'APPROVED' },
     { key: 'suspended', label: 'SUSPENDED' },
     { key: 'rejected', label: 'REJECTED' },
+    { key: 'audit', label: 'AUDIT LOG' },
   ]
 
   return (
@@ -238,7 +266,50 @@ export default function Admin() {
         </div>
       </div>
 
-      {/* Dual Pane Layout */}
+      {/* Audit Log View */}
+      {tab === 'audit' ? (
+        <div className="inst-table-container">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 14px', borderBottom: '1px solid var(--border-subtle)', background: 'var(--bg-surface-1)' }}>
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>
+              SECURITY &amp; LIFECYCLE AUDIT LOG ({auditLogs.length} EVENTS)
+            </span>
+            <button onClick={loadAuditLogs} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
+              ↻ Refresh
+            </button>
+          </div>
+          <table className="inst-table">
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Action</th>
+                <th>Project ID</th>
+                <th>Actor ID</th>
+                <th>Metadata</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-tertiary)', padding: '24px', fontFamily: 'var(--font-mono)' }}>Loading audit events...</td></tr>
+              ) : auditLogs.length === 0 ? (
+                <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-tertiary)', padding: '24px', fontFamily: 'var(--font-mono)' }}>No audit events recorded yet.</td></tr>
+              ) : auditLogs.map(entry => (
+                <tr key={entry.id}>
+                  <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }}>
+                    {new Date(entry.created_at).toLocaleString()}
+                  </td>
+                  <td style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', fontWeight: 600, color: entry.action.includes('reject') || entry.action.includes('delete') || entry.action.includes('fail') ? 'var(--state-danger)' : entry.action.includes('live') || entry.action.includes('approve') || entry.action.includes('verified') ? 'var(--state-live)' : 'var(--accent-primary)' }}>
+                    {entry.action}
+                  </td>
+                  <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>{entry.project_id ? `#${entry.project_id}` : '—'}</td>
+                  <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>{entry.actor_id ? `user:${entry.actor_id}` : 'system'}</td>
+                  <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', wordBreak: 'break-word' }}>{entry.metadata || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+      /* Dual Pane Layout */
       <div style={{
         display: 'grid',
         gridTemplateColumns: '320px 1fr',
@@ -629,6 +700,7 @@ export default function Admin() {
           )}
         </div>
       </div>
+      )}
     </div>
   )
 }

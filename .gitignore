@@ -1,15 +1,20 @@
 .env
 .env.*
 !.env.example
+*.key
 
 cloudflared/*.json
 geohost.db
+*.db
+*.db-wal
+*.db-shm
 
 geohost-app/data/*
 !geohost-app/data/.gitkeep
+geohost-app/bin/
 
 geohost-frontend/node_modules/
 geohost-frontend/dist/
-geohost-frontend/dist.tar.gz
+*.tar.gz
 
 *.log
