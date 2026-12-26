@@ -612,26 +612,35 @@ func (d *DB) GetProject(projectID int64) (*ResolvedProject, error) {
 
 // ProjectSummary represents a project record for views and dashboards.
 type ProjectSummary struct {
-	ID              int64      `json:"id"`
-	OwnerID         *int64     `json:"owner_id,omitempty"`
-	Subdomain       string     `json:"subdomain"`
-	Status          string     `json:"status"`
-	CreatedAt       time.Time  `json:"created_at"`
-	RejectionReason string     `json:"rejection_reason,omitempty"`
-	IsPublic        bool       `json:"is_public"`
-	ScanScore       int        `json:"scan_score"`
-	ScanReport      string     `json:"scan_report,omitempty"`
+	ID                 int64     `json:"id"`
+	OwnerID            *int64    `json:"owner_id,omitempty"`
+	Subdomain          string    `json:"subdomain"`
+	Status             string    `json:"status"`
+	CreatedAt          time.Time `json:"created_at"`
+	RejectionReason    string    `json:"rejection_reason,omitempty"`
+	IsPublic           bool      `json:"is_public"`
+	ScanScore          int       `json:"scan_score"`
+	ScanReport         string    `json:"scan_report,omitempty"`
+	ProjectType        string    `json:"project_type"`
+	StoragePath        string    `json:"storage_path,omitempty"`
+	RuntimeContainerID string    `json:"runtime_container_id,omitempty"`
+	RuntimePort        int       `json:"runtime_port"`
+	ContainerPort      int       `json:"container_port"`
+	RuntimeStatus      string    `json:"runtime_status,omitempty"`
 }
 
 // GetProjectByID fetches a single project's summary by ID.
 func (d *DB) GetProjectByID(projectID int64) (*ProjectSummary, error) {
 	row := d.conn.QueryRow(
-		`SELECT id, owner_id, subdomain, status, created_at, COALESCE(rejection_reason, ''), is_public, scan_score, COALESCE(scan_report, '') 
+		`SELECT id, owner_id, subdomain, status, created_at, COALESCE(rejection_reason, ''), is_public, scan_score, COALESCE(scan_report, ''),
+		        COALESCE(project_type, 'static'), COALESCE(storage_path, ''), COALESCE(runtime_container_id, ''),
+		        COALESCE(runtime_port, 0), COALESCE(container_port, 3000), COALESCE(runtime_status, '')
 		 FROM projects WHERE id = ?`,
 		projectID,
 	)
 	var p ProjectSummary
-	if err := row.Scan(&p.ID, &p.OwnerID, &p.Subdomain, &p.Status, &p.CreatedAt, &p.RejectionReason, &p.IsPublic, &p.ScanScore, &p.ScanReport); err != nil {
+	if err := row.Scan(&p.ID, &p.OwnerID, &p.Subdomain, &p.Status, &p.CreatedAt, &p.RejectionReason, &p.IsPublic, &p.ScanScore, &p.ScanReport,
+		&p.ProjectType, &p.StoragePath, &p.RuntimeContainerID, &p.RuntimePort, &p.ContainerPort, &p.RuntimeStatus); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -650,7 +659,9 @@ func (d *DB) ListProjectsByStatus(status string) ([]ProjectSummary, error) {
 	}
 
 	rows, err := d.conn.Query(
-		`SELECT id, owner_id, subdomain, status, created_at, COALESCE(rejection_reason, ''), is_public, scan_score, COALESCE(scan_report, '') 
+		`SELECT id, owner_id, subdomain, status, created_at, COALESCE(rejection_reason, ''), is_public, scan_score, COALESCE(scan_report, ''),
+		        COALESCE(project_type, 'static'), COALESCE(storage_path, ''), COALESCE(runtime_container_id, ''),
+		        COALESCE(runtime_port, 0), COALESCE(container_port, 3000), COALESCE(runtime_status, '')
 		 FROM projects WHERE status = ? ORDER BY created_at ASC`,
 		status,
 	)
@@ -662,7 +673,8 @@ func (d *DB) ListProjectsByStatus(status string) ([]ProjectSummary, error) {
 	var out []ProjectSummary
 	for rows.Next() {
 		var p ProjectSummary
-		if err := rows.Scan(&p.ID, &p.OwnerID, &p.Subdomain, &p.Status, &p.CreatedAt, &p.RejectionReason, &p.IsPublic, &p.ScanScore, &p.ScanReport); err != nil {
+		if err := rows.Scan(&p.ID, &p.OwnerID, &p.Subdomain, &p.Status, &p.CreatedAt, &p.RejectionReason, &p.IsPublic, &p.ScanScore, &p.ScanReport,
+			&p.ProjectType, &p.StoragePath, &p.RuntimeContainerID, &p.RuntimePort, &p.ContainerPort, &p.RuntimeStatus); err != nil {
 			return nil, fmt.Errorf("scanning project row: %w", err)
 		}
 		out = append(out, p)
