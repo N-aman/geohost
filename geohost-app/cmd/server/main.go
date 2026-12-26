@@ -150,8 +150,9 @@ func main() {
 		Breaker:    breakerMgr,
 		Tunnels:    tunnelHub,
 		Debug:      debugMgr,
-		EdgeErrors: edgeProxy.Errors,
-		EdgeAssets: edgeProxy.Assets,
+		EdgeErrors:  edgeProxy.Errors,
+		EdgeAssets:  edgeProxy.Assets,
+		EdgeMetrics: edgeProxy.Metrics,
 	}
 	v4Deps := handlers.V4Deps{
 		API:     apiDeps,
@@ -163,6 +164,7 @@ func main() {
 	mux.HandleFunc("/api/v1/tunnel/close", handlers.RequireAPIAuth(database, "deploy", handlers.TunnelCloseHandler(v4Deps)))
 	mux.HandleFunc("/api/v1/tunnel/list", handlers.RequireAPIAuth(database, "read", handlers.TunnelListHandler(v4Deps)))
 	mux.HandleFunc("/api/v1/capabilities", handlers.CapabilitiesHandler(apiDeps))
+	mux.HandleFunc("/api/v1/badge/", handlers.PublicBadgeHandler(database))
 	mux.HandleFunc("/api/v1/deploy/archive", handlers.UploadHandler(handlers.UploadDeps{
 		DB:                database,
 		DataDir:           cfg.DataDir,

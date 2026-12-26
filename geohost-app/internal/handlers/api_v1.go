@@ -39,8 +39,9 @@ type APIv1Deps struct {
 	Breaker    *breaker.Manager
 	Tunnels    *runtime.TunnelHub
 	Debug      *runtime.DebugShellManager
-	EdgeErrors *edgeproxy.ErrorRing
-	EdgeAssets *edgeproxy.AssetCache
+	EdgeErrors  *edgeproxy.ErrorRing
+	EdgeAssets  *edgeproxy.AssetCache
+	EdgeMetrics *edgeproxy.MetricsRing
 }
 
 // HealthzHandler reports service health.
@@ -715,6 +716,20 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 		case "notifications":
 			handleProjectNotifications(deps, w, r, uid, project)
 
+		case "metrics":
+			if r.Method != http.MethodGet {
+				WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			if deps.EdgeMetrics == nil {
+				WriteJSON(w, http.StatusOK, edgeproxy.ProjectMetrics{TopPaths: []edgeproxy.PathMetric{}})
+				return
+			}
+			WriteJSON(w, http.StatusOK, deps.EdgeMetrics.Snapshot(project.ID))
+
+		case "export":
+			handleProjectExport(deps, w, r, project)
+
 		case "errors":
 			if r.Method == http.MethodDelete {
 				if deps.EdgeErrors != nil {
@@ -1036,6 +1051,77 @@ func handleProjectCrons(deps APIv1Deps, w http.ResponseWriter, r *http.Request, 
 }
 
 func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, uid int64, p *db.ProjectDetail, tail []string) {
+	// POST /api/v1/projects/{id}/env/rotate -> atomic emergency secret rotation + immediate rollout
+	if len(tail) > 0 && tail[0] == "rotate" && r.Method == http.MethodPost {
+		var req struct {
+			Values   map[string]string `json:"values"`
+			Redeploy *bool             `json:"redeploy"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 512<<10)).Decode(&req); err != nil {
+			WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		encrypted := make(map[string]string, len(req.Values))
+		keys := make([]string, 0, len(req.Values))
+		for rawK, rawV := range req.Values {
+			k := strings.TrimSpace(rawK)
+			if rawV == "" {
+				continue
+			}
+			if !db.ValidEnvKey(k) {
+				WriteJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid env key %q", k))
+				return
+			}
+			enc, err := deps.Box.Encrypt(rawV)
+			if err != nil {
+				WriteJSONError(w, http.StatusInternalServerError, "encryption failed")
+				return
+			}
+			encrypted[k] = enc
+			keys = append(keys, k)
+		}
+		if len(encrypted) == 0 {
+			WriteJSONError(w, http.StatusBadRequest, "provide at least one new secret value to rotate")
+			return
+		}
+		for k, enc := range encrypted {
+			if err := deps.DB.UpsertEnvVar(p.ID, k, enc, true); err != nil {
+				WriteJSONError(w, http.StatusInternalServerError, "failed saving rotated secret")
+				return
+			}
+		}
+		if deps.EdgeAssets != nil {
+			deps.EdgeAssets.InvalidateProject(fmt.Sprintf("%d:", p.ID))
+		}
+		deps.DB.RecordAuditLog(&p.ID, "env.rotated", &uid, "keys="+strings.Join(keys, ","))
+
+		doRedeploy := true
+		if req.Redeploy != nil {
+			doRedeploy = *req.Redeploy
+		}
+		var newDeployID int64
+		if doRedeploy && p.RepoURL != "" {
+			depID, _ := deps.DB.CreateDeployment(db.Deployment{
+				ProjectID: p.ID, Source: p.SourceType, Status: "queued",
+				Branch: p.RepoBranch, CommitMsg: fmt.Sprintf("Secret rotation (%d keys)", len(keys)),
+				TriggeredBy: &uid,
+			})
+			newDeployID = depID
+			var token string
+			if encTok, err := deps.DB.GetGitHubTokenEnc(uid); err == nil && encTok != "" {
+				token, _ = deps.Box.Decrypt(encTok)
+			}
+			deps.Deployer.DeployFromGitAsync(p, depID, &uid, token, "", p.RepoBranch)
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"rotated_count": len(keys),
+			"rotated_keys":  keys,
+			"deployment_id": newDeployID,
+		})
+		return
+	}
+
 	// GET /api/v1/projects/{id}/env/detected -> detected & missing env vars
 	if len(tail) > 0 && tail[0] == "detected" && r.Method == http.MethodGet {
 		raw, _ := deps.DB.GetDetectedEnvVars(p.ID)

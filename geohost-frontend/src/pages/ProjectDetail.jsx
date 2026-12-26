@@ -22,6 +22,9 @@ export default function ProjectDetail() {
   const [notifyConfigured, setNotifyConfigured] = useState(false)
   const [notifyURL, setNotifyURL] = useState('')
   const [missingOptCount, setMissingOptCount] = useState(0)
+  const [edgeMetrics, setEdgeMetrics] = useState(null)
+  const [rotateDraft, setRotateDraft] = useState({})
+  const [rotating, setRotating] = useState(false)
   const [domains, setDomains] = useState([])
   const [systems, setSystems] = useState(null)
   const [breaker, setBreaker] = useState(null)
@@ -78,12 +81,13 @@ export default function ProjectDetail() {
         auto_deploy: !!p.auto_deploy,
       })
 
-      const [dRes, eRes, edRes, pbRes, errRes, crRes, ntRes, dmRes, sRes, svRes, prRes] = await Promise.all([
+      const [dRes, eRes, edRes, pbRes, errRes, mtRes, crRes, ntRes, dmRes, sRes, svRes, prRes] = await Promise.all([
         fetch(`/api/v1/projects/${id}/deployments`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/env`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/env/detected`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/probe`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/errors`, { credentials: 'include' }),
+        fetch(`/api/v1/projects/${id}/metrics`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/crons`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/notifications`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/domains`, { credentials: 'include' }),
@@ -100,6 +104,7 @@ export default function ProjectDetail() {
       }
       if (pbRes.ok) setProbe(await pbRes.json())
       if (errRes.ok) setEdgeErrors(await errRes.json())
+      if (mtRes.ok) setEdgeMetrics(await mtRes.json())
       if (crRes.ok) setCrons(await crRes.json())
       if (ntRes.ok) {
         const nt = await ntRes.json()
@@ -407,6 +412,31 @@ export default function ProjectDetail() {
     setToast({ type: 'success', message: data.configured ? 'Notification webhook encrypted & saved.' : 'Notification webhook cleared.' })
   }
 
+  const handleRotateSecrets = async () => {
+    const values = Object.fromEntries(
+      Object.entries(rotateDraft).filter(([, v]) => typeof v === 'string' && v.trim() !== '')
+    )
+    if (Object.keys(values).length === 0) {
+      return setToast({ type: 'error', message: 'Enter at least one new secret value to rotate.' })
+    }
+    setRotating(true)
+    try {
+      const res = await fetch(`/api/v1/projects/${id}/env/rotate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ values, redeploy: true }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) return setToast({ type: 'error', message: data.error || 'Secret rotation failed' })
+      setRotateDraft({})
+      setToast({ type: 'success', message: `Rotated ${data.rotated_count} secret(s)${data.deployment_id ? ` — deploy #${data.deployment_id} rolling out!` : '.'}` })
+      loadAll()
+    } finally {
+      setRotating(false)
+    }
+  }
+
   const handleTestNotify = async () => {
     const res = await fetch(`/api/v1/projects/${id}/notifications`, { method: 'POST', credentials: 'include' })
     const data = await res.json().catch(() => ({}))
@@ -649,6 +679,42 @@ export default function ProjectDetail() {
               <button onClick={handleRunProbe} disabled={probing || project.runtime_status !== 'running'} className="btn-secondary" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: '6px 12px' }}>
                 {probing ? 'Probing...' : '↻ Run Probe'}
               </button>
+            </div>
+          )}
+          {isDynamic && edgeMetrics && edgeMetrics.total_requests > 0 && (
+            <div className="inst-panel" style={{ fontFamily: 'var(--font-mono)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--accent-primary)' }}>
+                  ● LIVE EDGE PULSE ({edgeMetrics.total_requests} REQ WINDOW · ZERO DB OVERHEAD)
+                </span>
+                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                  Cache hit: <strong style={{ color: 'var(--state-live)' }}>{Math.round((edgeMetrics.cache_hit_ratio || 0) * 100)}%</strong> ({edgeMetrics.cache_hits} hit / {edgeMetrics.cache_misses} miss)
+                </span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: '8px', marginBottom: '10px' }}>
+                {[
+                  { k: 'P50 LATENCY', v: `${edgeMetrics.p50_ms}ms` },
+                  { k: 'P95 LATENCY', v: `${edgeMetrics.p95_ms}ms` },
+                  { k: 'P99 LATENCY', v: `${edgeMetrics.p99_ms}ms` },
+                  { k: '2XX OK', v: edgeMetrics.status_2xx, c: 'var(--state-live)' },
+                  { k: '4XX / 5XX', v: `${edgeMetrics.status_4xx} / ${edgeMetrics.status_5xx}`, c: edgeMetrics.status_5xx > 0 ? 'var(--state-danger)' : 'var(--text-secondary)' },
+                  { k: 'EGRESS', v: `${(edgeMetrics.bytes_out / 1024).toFixed(1)} KB` },
+                ].map(m => (
+                  <div key={m.k} className="inst-panel-inset" style={{ padding: '8px 10px' }}>
+                    <div style={{ fontSize: '9px', color: 'var(--text-tertiary)' }}>{m.k}</div>
+                    <div style={{ fontSize: '15px', fontWeight: 700, color: m.c || 'var(--text-primary)', marginTop: '2px' }}>{m.v}</div>
+                  </div>
+                ))}
+              </div>
+              {Array.isArray(edgeMetrics.top_paths) && edgeMetrics.top_paths.length > 0 && (
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', fontSize: '10px' }}>
+                  {edgeMetrics.top_paths.slice(0, 6).map(tp => (
+                    <span key={tp.path} style={{ padding: '2px 7px', borderRadius: '3px', background: 'var(--bg-surface-2)', border: '1px solid var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                      <code>{tp.path}</code> · {tp.requests}× ({tp.avg_ms}ms)
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           <div className="inst-table-container">
@@ -1086,6 +1152,37 @@ export default function ProjectDetail() {
             <textarea className="form-input" rows={4} placeholder={'API_KEY=abc123\nNODE_ENV=production'} value={bulkEnv} onChange={e => setBulkEnv(e.target.value)} style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', marginBottom: '10px' }} />
             <button onClick={handleBulkEnv} disabled={!bulkEnv.trim()} className="btn-secondary">Import Variables</button>
           </div>
+          {envVars.length > 0 && (
+            <div className="inst-panel" style={{ borderColor: 'var(--state-danger-border)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+                <div>
+                  <h4 style={{ margin: 0, fontSize: '13px', color: 'var(--accent-primary)' }}>Emergency Secret Rotation (Atomic + Auto-Redeploy)</h4>
+                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                    Paste replacement values only for compromised keys. All updates encrypt atomically, audit-log key names only, purge edge cache, and roll a fresh container.
+                  </div>
+                </div>
+                <button onClick={handleRotateSecrets} disabled={rotating} className="btn-primary">
+                  {rotating ? 'Rotating...' : 'Rotate Entered & Redeploy →'}
+                </button>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {envVars.map(v => (
+                  <div key={v.id} style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 1fr) 1.5fr', gap: '8px', alignItems: 'center' }}>
+                    <code style={{ fontSize: '11px', fontWeight: 600 }}>{v.key}</code>
+                    <input
+                      type="password"
+                      className="form-input"
+                      autoComplete="off"
+                      placeholder="New secret value (leave blank to keep)"
+                      value={rotateDraft[v.key] || ''}
+                      onChange={e => setRotateDraft(prev => ({ ...prev, [v.key]: e.target.value }))}
+                      style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1234,6 +1331,22 @@ export default function ProjectDetail() {
               <button type="submit" className="btn-primary">Save Webhook</button>
               {notifyConfigured && <button type="button" onClick={handleTestNotify} className="btn-secondary">Send Test Alert</button>}
             </form>
+          </div>
+
+          <div className="inst-panel">
+            <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>Zero Lock-In Exit Hatch &amp; Live README Badge</h3>
+            <p style={{ margin: '0 0 12px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+              Export your project as a portable <code>docker-compose.yml</code> + <code>Dockerfile</code> + <code>.env.example</code> bundle (zero decrypted secrets included) and run it anywhere in 10 seconds.
+            </p>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '14px' }}>
+              <a href={`/api/v1/projects/${project.id}/export`} className="btn-primary">
+                ↓ Export Portable Stack (.zip)
+              </a>
+              <img src={`/api/v1/badge/${project.subdomain}.svg`} alt="GeoHost live badge" style={{ height: '20px' }} />
+            </div>
+            <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', background: '#0b0b0a', padding: '10px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', overflowX: 'auto' }}>
+              {`[![GeoHost](https://geohost.site/api/v1/badge/${project.subdomain}.svg)](https://${project.subdomain}.geohost.site)`}
+            </div>
           </div>
 
           <div className="inst-panel" style={{ borderColor: 'var(--state-danger-border)' }}>

@@ -34,6 +34,7 @@ type Proxy struct {
 	Tunnels *runtime.TunnelHub
 	Errors  *ErrorRing
 	Assets  *AssetCache
+	Metrics *MetricsRing
 
 	wakeMu  sync.Mutex
 	waking  map[int64]*wakeCall
@@ -53,6 +54,7 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 		Tunnels: tunnels,
 		Errors:  NewErrorRing(),
 		Assets:  NewAssetCache(),
+		Metrics: NewMetricsRing(),
 		waking:  make(map[int64]*wakeCall),
 		baseDom: strings.ToLower(strings.TrimSpace(baseDomain)),
 	}
@@ -220,7 +222,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-GeoHost-Track", track)
 			w.Header().Set("X-GeoHost-Edge-Cache", "HIT")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(item.body)
+			n, _ := w.Write(item.body)
+			if p.Metrics != nil {
+				p.Metrics.Record(projectID, r.URL.Path, http.StatusOK, 0, int64(n), true, true)
+			}
 			return
 		}
 	}
@@ -274,15 +279,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	rp.ServeHTTP(cw, r)
 
-	// Record anonymized 4xx/5xx error metadata in per-project ring buffer
+	// Record anonymized 4xx/5xx error metadata + bounded real-time latency/path metrics
 	sent := atomic.LoadInt64(&cw.bytes)
+	latMS := time.Since(reqStart).Milliseconds()
+	if p.Metrics != nil {
+		p.Metrics.Record(projectID, r.URL.Path, cw.status, latMS, sent, false, cacheKey != "")
+	}
 	if p.Errors != nil && cw.status >= 400 {
 		p.Errors.Record(projectID, ErrorEvent{
 			Timestamp: time.Now().UTC(),
 			Method:    r.Method,
 			Path:      sanitizeRequestPath(r.URL),
 			Status:    cw.status,
-			LatencyMS: time.Since(reqStart).Milliseconds(),
+			LatencyMS: latMS,
 			Bytes:     sent,
 			Track:     track,
 			UserAgent: r.Header.Get("User-Agent"),
