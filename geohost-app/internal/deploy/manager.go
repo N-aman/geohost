@@ -265,18 +265,29 @@ func (m *Manager) recordDetectedEnvVars(project *db.ProjectDetail, deployID int6
 	for _, v := range meta {
 		configured[v.Key] = true
 	}
-	missing := make([]string, 0)
+	missingReq := make([]string, 0)
+	missingOpt := 0
 	for _, dv := range detected {
-		if !configured[dv.Key] {
-			missing = append(missing, dv.Key)
+		if !runtime.IsEnvVarSatisfied(dv, configured) {
+			if dv.Optional {
+				missingOpt++
+			} else {
+				missingReq = append(missingReq, dv.Key)
+			}
 		}
 	}
-	if len(missing) > 0 {
-		preview := strings.Join(missing, ", ")
-		if len(missing) > 8 {
-			preview = strings.Join(missing[:8], ", ") + fmt.Sprintf(" (+%d more)", len(missing)-8)
+	if len(missingReq) > 0 {
+		preview := strings.Join(missingReq, ", ")
+		if len(missingReq) > 8 {
+			preview = strings.Join(missingReq[:8], ", ") + fmt.Sprintf(" (+%d more)", len(missingReq)-8)
 		}
-		m.emitLog(deployID, fmt.Sprintf("Env check: detected %d referenced var(s); %d not configured yet: %s (set in Project Workspace -> Env Vars)", len(detected), len(missing), preview))
+		optNote := ""
+		if missingOpt > 0 {
+			optNote = fmt.Sprintf(" (+%d optional)", missingOpt)
+		}
+		m.emitLog(deployID, fmt.Sprintf("Env check: %d required var(s) not configured%s: %s (set in Project Workspace -> Env Vars)", len(missingReq), optNote, preview))
+	} else if missingOpt > 0 {
+		m.emitLog(deployID, fmt.Sprintf("Env check: all required var(s) configured (%d optional unset)", missingOpt))
 	} else {
 		m.emitLog(deployID, fmt.Sprintf("Env check: all %d detected var(s) are configured", len(detected)))
 	}
@@ -696,7 +707,9 @@ func (m *Manager) deployDynamicWorkspace(
 	}
 
 	// 1. Security scan for dynamic app source & Dockerfile
-	m.recordDetectedEnvVars(project, deployID, sourceDir)
+	if project.SourceType != "git" && project.SourceType != "github" {
+		m.recordDetectedEnvVars(project, deployID, sourceDir)
+	}
 	m.emitLog(deployID, "Scanning dynamic app source and Dockerfile for dangerous patterns...")
 	report, err := m.Scanner.ScanDockerfileDirectory(sourceDir)
 	if err != nil {
@@ -853,9 +866,22 @@ func (m *Manager) deployDynamicWorkspace(
 		_ = m.Runtime.StopAndRemove(ctx, oldContainer)
 	}
 
-	m.emitLog(deployID, fmt.Sprintf("LIVE: https://%s.%s (container %s)", project.Subdomain, m.Cfg.BaseDomain, containerID))
+	// Retain last 3 release images per project (always preserving active & canary)
+	var protected []string
+	protected = append(protected, imageTag)
+	if sysCfg, err := m.DB.GetSystemsConfig(project.ID); err == nil && sysCfg != nil && sysCfg.CanaryDeploymentID > 0 {
+		protected = append(protected, fmt.Sprintf("geohost/app-%d:%d", project.ID, sysCfg.CanaryDeploymentID))
+	}
+	if removed, pErr := m.Runtime.PruneProjectImages(ctx, project.ID, 3, protected...); pErr == nil && len(removed) > 0 {
+		m.emitLog(deployID, fmt.Sprintf("Image retention: reclaimed %d old release image(s): %s", len(removed), strings.Join(removed, ", ")))
+	}
+
+	siteURL := fmt.Sprintf("https://%s.%s", project.Subdomain, m.Cfg.BaseDomain)
+	m.emitLog(deployID, fmt.Sprintf("LIVE: %s (container %s)", siteURL, containerID))
 	m.DB.RecordAuditLog(&project.ID, "deploy.dynamic_live", actorID,
 		fmt.Sprintf("deploy=%d container=%s port=%d", deployID, containerID, hostPort))
+	m.SendProjectNotification(project.ID, "deploy.live", project.Subdomain, siteURL,
+		fmt.Sprintf("Deploy #%d live · Probe: %s", deployID, probeRep.Summary))
 	m.flushLogs(deployID)
 	return nil
 }
@@ -931,6 +957,9 @@ func (m *Manager) failDeploy(projectID, deployID int64, msg string, reportGH fun
 	m.emitLog(deployID, "ERROR: "+msg)
 	_ = m.DB.UpdateDeploymentStatus(deployID, "failed", "", msg, 0, "", 0, true)
 	m.DB.RecordAuditLog(&projectID, "deploy.failed", nil, fmt.Sprintf("deploy=%d err=%s", deployID, msg))
+	if p, err := m.DB.GetProjectByID(projectID); err == nil && p != nil {
+		m.SendProjectNotification(projectID, "deploy.failed", p.Subdomain, "", fmt.Sprintf("Deploy #%d failed: %s", deployID, msg))
+	}
 	m.flushLogs(deployID)
 	if reportGH != nil {
 		reportGH("failure", msg)

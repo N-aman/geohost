@@ -628,3 +628,25 @@ func (d *DB) GetProjectProbe(projectID int64) (string, error) {
 	}
 	return raw, nil
 }
+
+// --- Encrypted Project Notification Webhook ---
+
+func (d *DB) SetProjectNotifyWebhook(projectID int64, encURL string) error {
+	_, err := d.conn.Exec(
+		`UPDATE projects SET notify_webhook_enc = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		encURL, projectID,
+	)
+	return err
+}
+
+func (d *DB) GetProjectNotifyWebhook(projectID int64) (string, error) {
+	var enc string
+	err := d.conn.QueryRow(`SELECT COALESCE(notify_webhook_enc, '') FROM projects WHERE id = ?`, projectID).Scan(&enc)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	return enc, nil
+}

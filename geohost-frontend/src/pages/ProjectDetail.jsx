@@ -19,6 +19,9 @@ export default function ProjectDetail() {
   const [edgeErrors, setEdgeErrors] = useState([])
   const [crons, setCrons] = useState([])
   const [cronForm, setCronForm] = useState({ name: '', schedule: '*/5 * * * *', path: '/api/health', method: 'GET' })
+  const [notifyConfigured, setNotifyConfigured] = useState(false)
+  const [notifyURL, setNotifyURL] = useState('')
+  const [missingOptCount, setMissingOptCount] = useState(0)
   const [domains, setDomains] = useState([])
   const [systems, setSystems] = useState(null)
   const [breaker, setBreaker] = useState(null)
@@ -75,13 +78,14 @@ export default function ProjectDetail() {
         auto_deploy: !!p.auto_deploy,
       })
 
-      const [dRes, eRes, edRes, pbRes, errRes, crRes, dmRes, sRes, svRes, prRes] = await Promise.all([
+      const [dRes, eRes, edRes, pbRes, errRes, crRes, ntRes, dmRes, sRes, svRes, prRes] = await Promise.all([
         fetch(`/api/v1/projects/${id}/deployments`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/env`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/env/detected`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/probe`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/errors`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/crons`, { credentials: 'include' }),
+        fetch(`/api/v1/projects/${id}/notifications`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/domains`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/systems`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/services`, { credentials: 'include' }),
@@ -92,10 +96,15 @@ export default function ProjectDetail() {
       if (edRes.ok) {
         const ed = await edRes.json()
         setMissingEnv(Array.isArray(ed.missing) ? ed.missing : [])
+        setMissingOptCount(Array.isArray(ed.missing_optional) ? ed.missing_optional.length : 0)
       }
       if (pbRes.ok) setProbe(await pbRes.json())
       if (errRes.ok) setEdgeErrors(await errRes.json())
       if (crRes.ok) setCrons(await crRes.json())
+      if (ntRes.ok) {
+        const nt = await ntRes.json()
+        setNotifyConfigured(!!nt.configured)
+      }
       if (dmRes.ok) setDomains(await dmRes.json())
       if (sRes.ok) {
         const sd = await sRes.json()
@@ -383,6 +392,35 @@ export default function ProjectDetail() {
     setToast({ type: 'success', message: `Restored DB from ${data.file_path}` })
   }
 
+  const handleSaveNotifyWebhook = async (e) => {
+    e.preventDefault()
+    const res = await fetch(`/api/v1/projects/${id}/notifications`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ webhook_url: notifyURL }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Invalid webhook URL' })
+    setNotifyConfigured(!!data.configured)
+    setNotifyURL('')
+    setToast({ type: 'success', message: data.configured ? 'Notification webhook encrypted & saved.' : 'Notification webhook cleared.' })
+  }
+
+  const handleTestNotify = async () => {
+    const res = await fetch(`/api/v1/projects/${id}/notifications`, { method: 'POST', credentials: 'include' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Test alert failed' })
+    setToast({ type: 'success', message: 'Test alert delivered!' })
+  }
+
+  const fmtDuration = (created, finished) => {
+    if (!created || !finished) return ''
+    const ms = new Date(finished).getTime() - new Date(created).getTime()
+    if (!Number.isFinite(ms) || ms <= 0) return ''
+    return ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10000 ? 0 : 1)}s` : `${ms}ms`
+  }
+
   const handleRunProbe = async () => {
     setProbing(true)
     try {
@@ -566,14 +604,14 @@ export default function ProjectDetail() {
       {/* DEPLOYMENTS */}
       {tab === 'deployments' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {missingEnv.length > 0 && (
+          {missingEnv.some(v => !v.optional) && (
             <div className="inst-panel" style={{ borderColor: 'var(--accent-primary)', background: 'var(--accent-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
               <div style={{ fontSize: '12px' }}>
                 <strong style={{ color: 'var(--accent-primary)', fontFamily: 'var(--font-mono)' }}>
-                  ⚠ {missingEnv.length} REFERENCED ENV VAR(S) NOT CONFIGURED
+                  ⚠ {missingEnv.filter(v => !v.optional).length} REQUIRED ENV VAR(S) NOT CONFIGURED
                 </strong>
                 <div style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', fontSize: '11px', marginTop: '3px' }}>
-                  {missingEnv.slice(0, 6).map(v => v.key).join(', ')}{missingEnv.length > 6 ? ` (+${missingEnv.length - 6} more)` : ''}
+                  {missingEnv.filter(v => !v.optional).slice(0, 6).map(v => v.key).join(', ')}{missingOptCount > 0 ? ` (+${missingOptCount} optional)` : ''}
                 </div>
               </div>
               <button onClick={() => setTab('env')} className="btn-primary" style={{ fontSize: '11px', padding: '6px 12px' }}>
@@ -622,6 +660,7 @@ export default function ProjectDetail() {
                   <th>Status</th>
                   <th>Commit / Branch</th>
                   <th>Score</th>
+                  <th>Duration</th>
                   <th>Created</th>
                   <th style={{ textAlign: 'right' }}>Actions</th>
                 </tr>
@@ -639,6 +678,7 @@ export default function ProjectDetail() {
                       {d.commit_msg ? <div style={{ color: 'var(--text-tertiary)', fontSize: '10px' }}>{d.commit_msg}</div> : null}
                     </td>
                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>{d.scan_score}/100</td>
+                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)' }}>{fmtDuration(d.created_at, d.finished_at) || '—'}</td>
                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-tertiary)' }}>{new Date(d.created_at).toLocaleString()}</td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: '6px' }}>
@@ -988,7 +1028,15 @@ export default function ProjectDetail() {
                         }}>
                           {ev.source}
                         </span>
+                        {ev.optional && (
+                          <span style={{ fontSize: '9px', fontFamily: 'var(--font-mono)', padding: '1px 5px', borderRadius: '3px', color: 'var(--text-tertiary)', border: '1px solid var(--border-subtle)' }}>
+                            optional
+                          </span>
+                        )}
                       </div>
+                      {Array.isArray(ev.aliases) && ev.aliases.length > 0 && (
+                        <div style={{ fontSize: '10px', color: 'var(--text-tertiary)', marginTop: '2px' }}>Aliases: {ev.aliases.join(', ')}</div>
+                      )}
                       {ev.description && (
                         <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', marginTop: '2px' }}>{ev.description}</div>
                       )}
@@ -1171,6 +1219,21 @@ export default function ProjectDetail() {
                 Secret (copy now): <strong style={{ color: 'var(--accent-primary)' }}>{webhookInfo.webhook_secret}</strong>
               </div>
             )}
+          </div>
+
+          <div className="inst-panel">
+            <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>Deploy &amp; Incident Notifications (Encrypted)</h3>
+            <p style={{ margin: '0 0 10px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+              Send HTTPS alerts to Discord, Slack, or a generic webhook on <code>deploy.live</code> and <code>deploy.failed</code>. Status:{' '}
+              <strong style={{ color: notifyConfigured ? 'var(--state-live)' : 'var(--text-tertiary)' }}>
+                {notifyConfigured ? 'Configured (AES-256-GCM)' : 'Not configured'}
+              </strong>
+            </p>
+            <form onSubmit={handleSaveNotifyWebhook} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <input type="url" className="form-input" placeholder="https://discord.com/api/webhooks/... or https://hooks.slack.com/..." value={notifyURL} onChange={e => setNotifyURL(e.target.value)} style={{ flex: 1, minWidth: '240px', fontFamily: 'var(--font-mono)' }} />
+              <button type="submit" className="btn-primary">Save Webhook</button>
+              {notifyConfigured && <button type="button" onClick={handleTestNotify} className="btn-secondary">Send Test Alert</button>}
+            </form>
           </div>
 
           <div className="inst-panel" style={{ borderColor: 'var(--state-danger-border)' }}>

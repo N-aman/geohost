@@ -712,6 +712,9 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 			}
 			WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "active_deployment_id": req.DeploymentID, "db_restored": dbRestored})
 
+		case "notifications":
+			handleProjectNotifications(deps, w, r, uid, project)
+
 		case "errors":
 			if r.Method == http.MethodDelete {
 				if deps.EdgeErrors != nil {
@@ -888,6 +891,72 @@ func handleProjectDelete(deps APIv1Deps, w http.ResponseWriter, uid int64, p *db
 	WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func handleProjectNotifications(deps APIv1Deps, w http.ResponseWriter, r *http.Request, uid int64, p *db.ProjectDetail) {
+	switch r.Method {
+	case http.MethodGet:
+		enc, _ := deps.DB.GetProjectNotifyWebhook(p.ID)
+		WriteJSON(w, http.StatusOK, map[string]any{"configured": enc != ""})
+
+	case http.MethodPut:
+		var req struct {
+			WebhookURL string `json:"webhook_url"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+			WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		raw := strings.TrimSpace(req.WebhookURL)
+		if raw == "" {
+			_ = deps.DB.SetProjectNotifyWebhook(p.ID, "")
+			deps.DB.RecordAuditLog(&p.ID, "notifications.cleared", &uid, "")
+			WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "configured": false})
+			return
+		}
+		if err := deploy.ValidateNotifyWebhookURL(raw); err != nil {
+			WriteJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		enc, err := deps.Box.Encrypt(raw)
+		if err != nil {
+			WriteJSONError(w, http.StatusInternalServerError, "encryption failed")
+			return
+		}
+		if err := deps.DB.SetProjectNotifyWebhook(p.ID, enc); err != nil {
+			WriteJSONError(w, http.StatusInternalServerError, "failed saving notification webhook")
+			return
+		}
+		deps.DB.RecordAuditLog(&p.ID, "notifications.configured", &uid, "encrypted")
+		WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "configured": true})
+
+	case http.MethodPost:
+		enc, _ := deps.DB.GetProjectNotifyWebhook(p.ID)
+		if enc == "" {
+			WriteJSONError(w, http.StatusBadRequest, "no notification webhook configured")
+			return
+		}
+		rawURL, err := deps.Box.Decrypt(enc)
+		if err != nil {
+			WriteJSONError(w, http.StatusInternalServerError, "failed decrypting webhook URL")
+			return
+		}
+		tctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		if err := deploy.SendNotifyWebhook(tctx, rawURL, "test.alert", p.Subdomain, fmt.Sprintf("https://%s.%s", p.Subdomain, deps.Cfg.BaseDomain), "Test notification from GeoHost v6."); err != nil {
+			WriteJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Test alert delivered"})
+
+	case http.MethodDelete:
+		_ = deps.DB.SetProjectNotifyWebhook(p.ID, "")
+		deps.DB.RecordAuditLog(&p.ID, "notifications.cleared", &uid, "")
+		WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "configured": false})
+
+	default:
+		WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
 func handleProjectCrons(deps APIv1Deps, w http.ResponseWriter, r *http.Request, uid int64, p *db.ProjectDetail, tail []string) {
 	if len(tail) > 0 && tail[0] != "" {
 		cronID, err := strconv.ParseInt(tail[0], 10, 64)
@@ -983,15 +1052,24 @@ func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, ui
 			cfgList = append(cfgList, v.Key)
 		}
 		missing := make([]runtime.DetectedEnvVar, 0)
+		missingReq := make([]runtime.DetectedEnvVar, 0)
+		missingOpt := make([]runtime.DetectedEnvVar, 0)
 		for _, dv := range detected {
-			if !configured[dv.Key] {
+			if !runtime.IsEnvVarSatisfied(dv, configured) {
 				missing = append(missing, dv)
+				if dv.Optional {
+					missingOpt = append(missingOpt, dv)
+				} else {
+					missingReq = append(missingReq, dv)
+				}
 			}
 		}
 		WriteJSON(w, http.StatusOK, map[string]any{
-			"detected":   detected,
-			"configured": cfgList,
-			"missing":    missing,
+			"detected":         detected,
+			"configured":       cfgList,
+			"missing":          missing,
+			"missing_required": missingReq,
+			"missing_optional": missingOpt,
 		})
 		return
 	}

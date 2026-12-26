@@ -316,13 +316,31 @@ export default function Admin() {
       {/* System Health View */}
       {tab === 'health' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
             <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>
               LIVE INFRASTRUCTURE &amp; RUNTIME TELEMETRY
             </span>
-            <button onClick={loadSystemHealth} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
-              ↻ Refresh
-            </button>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                onClick={async () => {
+                  const res = await fetch('/admin/docker-prune', { method: 'POST', credentials: 'include' })
+                  const data = await res.json().catch(() => ({}))
+                  if (res.ok) {
+                    setToast({ type: 'success', message: `Pruned ${data.removed_tags || 0} old release image(s) + dangling layers.` })
+                    loadSystemHealth()
+                  } else {
+                    setToast({ type: 'error', message: data.error || 'Prune failed' })
+                  }
+                }}
+                className="btn-secondary"
+                style={{ padding: '4px 10px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}
+              >
+                Reclaim Old Images
+              </button>
+              <button onClick={loadSystemHealth} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
+                ↻ Refresh
+              </button>
+            </div>
           </div>
           {loading || !sysHealth ? (
             <div className="inst-panel" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-tertiary)' }}>

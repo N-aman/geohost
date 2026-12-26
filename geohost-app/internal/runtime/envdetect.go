@@ -10,18 +10,23 @@ import (
 )
 
 // DetectedEnvVar represents an environment variable referenced by a repository's
-// .env example template or source code.
+// .env example template or source code, including detected fallback aliases and optionality.
 type DetectedEnvVar struct {
-	Key         string `json:"key"`
-	Description string `json:"description,omitempty"`
-	Source      string `json:"source"` // "env.example" | "code"
-	Example     string `json:"example,omitempty"`
+	Key         string   `json:"key"`
+	Description string   `json:"description,omitempty"`
+	Source      string   `json:"source"` // "env.example" | "code"
+	Example     string   `json:"example,omitempty"`
+	Aliases     []string `json:"aliases,omitempty"`
+	Optional    bool     `json:"optional,omitempty"`
 }
 
 var (
 	envKeyRegex   = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,127}$`)
 	jsEnvDotRe    = regexp.MustCompile(`\bprocess\.env\.([A-Z][A-Z0-9_]{1,127})\b`)
 	jsEnvBrackRe  = regexp.MustCompile(`\bprocess\.env\[["']([A-Z][A-Z0-9_]{1,127})["']\]`)
+	jsEnvAliasRe  = regexp.MustCompile(`process\.env\.([A-Z][A-Z0-9_]{1,127})\s*\|\|\s*process\.env\.([A-Z][A-Z0-9_]{1,127})`)
+	jsEnvTernRe   = regexp.MustCompile(`process\.env\.([A-Z][A-Z0-9_]{1,127})\s*\?`)
+	jsEnvDefRe    = regexp.MustCompile(`process\.env\.([A-Z][A-Z0-9_]{1,127})\s*(?:\|\||\?\?)\s*["'\x60][^"'\x60]*["'\x60]`)
 	pyEnvRe       = regexp.MustCompile(`\bos\.(?:getenv|environ\.get)\(["']([A-Z][A-Z0-9_]{1,127})["']`)
 	pyEnvBrackRe  = regexp.MustCompile(`\bos\.environ\[["']([A-Z][A-Z0-9_]{1,127})["']\]`)
 	goEnvRe       = regexp.MustCompile(`\bos\.(?:Getenv|LookupEnv)\(["']([A-Z][A-Z0-9_]{1,127})["']`)
@@ -53,9 +58,11 @@ var scanExts = map[string]bool{
 }
 
 // DetectEnvVars scans sourceDir for environment variables declared in .env example
-// files or referenced directly in application source code.
+// files or referenced directly in application source code, grouping fallback aliases
+// (e.g. ALPACA_API_KEY || APCA_API_KEY_ID) and flagging optional keys.
 func DetectEnvVars(sourceDir string) []DetectedEnvVar {
 	found := make(map[string]DetectedEnvVar)
+	aliasParent := make(map[string]string) // fallback alias -> primary key
 
 	// 1. Parse .env template files first (richer metadata + comments)
 	for _, name := range []string{".env.example", ".env.local.example", ".env.sample", ".env.template"} {
@@ -99,6 +106,8 @@ func DetectEnvVars(sourceDir string) []DetectedEnvVar {
 		}
 		filesScanned++
 		text := string(data)
+		lowerText := strings.ToLower(text)
+
 		var regexes []*regexp.Regexp
 		switch ext {
 		case ".py":
@@ -107,7 +116,30 @@ func DetectEnvVars(sourceDir string) []DetectedEnvVar {
 			regexes = []*regexp.Regexp{goEnvRe}
 		default:
 			regexes = []*regexp.Regexp{jsEnvDotRe, jsEnvBrackRe}
+			// Detect alias chains: process.env.PRIMARY || process.env.FALLBACK
+			for _, m := range jsEnvAliasRe.FindAllStringSubmatch(text, -1) {
+				if len(m) >= 3 && !shouldIgnoreEnvKey(m[1]) && !shouldIgnoreEnvKey(m[2]) && m[1] != m[2] {
+					if _, exists := aliasParent[m[2]]; !exists {
+						aliasParent[m[2]] = m[1]
+					}
+				}
+			}
 		}
+
+		optionalInFile := make(map[string]bool)
+		if ext != ".py" && ext != ".go" {
+			for _, m := range jsEnvTernRe.FindAllStringSubmatch(text, -1) {
+				if len(m) >= 2 {
+					optionalInFile[m[1]] = true
+				}
+			}
+			for _, m := range jsEnvDefRe.FindAllStringSubmatch(text, -1) {
+				if len(m) >= 2 {
+					optionalInFile[m[1]] = true
+				}
+			}
+		}
+
 		for _, re := range regexes {
 			for _, m := range re.FindAllStringSubmatch(text, -1) {
 				if len(m) < 2 {
@@ -117,22 +149,65 @@ func DetectEnvVars(sourceDir string) []DetectedEnvVar {
 				if shouldIgnoreEnvKey(k) {
 					continue
 				}
-				if _, exists := found[k]; !exists {
-					found[k] = DetectedEnvVar{
+				ev, exists := found[k]
+				if !exists {
+					ev = DetectedEnvVar{
 						Key:    k,
 						Source: "code",
 					}
 				}
+				if optionalInFile[k] {
+					ev.Optional = true
+				}
+				// Check if file comment explicitly labels this key optional
+				kl := strings.ToLower(k)
+				if idx := strings.Index(lowerText, kl); idx >= 0 {
+					end := idx + len(kl) + 80
+					if end > len(lowerText) {
+						end = len(lowerText)
+					}
+					if strings.Contains(lowerText[idx:end], "optional") {
+						ev.Optional = true
+					}
+				}
+				found[k] = ev
 			}
 		}
 		return nil
 	})
+
+	// Fold fallback aliases into primary entry (e.g. APCA_API_KEY_ID -> ALPACA_API_KEY.Aliases)
+	for alias, primary := range aliasParent {
+		pEv, pOK := found[primary]
+		if !pOK {
+			continue
+		}
+		if _, isAliasAlsoPrimary := aliasParent[primary]; isAliasAlsoPrimary {
+			continue
+		}
+		already := false
+		for _, a := range pEv.Aliases {
+			if a == alias {
+				already = true
+				break
+			}
+		}
+		if !already {
+			pEv.Aliases = append(pEv.Aliases, alias)
+			sort.Strings(pEv.Aliases)
+			found[primary] = pEv
+		}
+		delete(found, alias)
+	}
 
 	out := make([]DetectedEnvVar, 0, len(found))
 	for _, v := range found {
 		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].Optional != out[j].Optional {
+			return !out[i].Optional // required before optional
+		}
 		if out[i].Source != out[j].Source {
 			return out[i].Source == "env.example"
 		}
@@ -142,6 +217,19 @@ func DetectEnvVars(sourceDir string) []DetectedEnvVar {
 		out = out[:60]
 	}
 	return out
+}
+
+// IsEnvVarSatisfied returns true if key or any of its fallback aliases is configured.
+func IsEnvVarSatisfied(ev DetectedEnvVar, configured map[string]bool) bool {
+	if configured[ev.Key] {
+		return true
+	}
+	for _, a := range ev.Aliases {
+		if configured[a] {
+			return true
+		}
+	}
+	return false
 }
 
 func parseEnvExampleFile(path string, found map[string]DetectedEnvVar) {
@@ -183,6 +271,7 @@ func parseEnvExampleFile(path string, found map[string]DetectedEnvVar) {
 				Key:         key,
 				Description: pendingComment,
 				Source:      "env.example",
+				Optional:    strings.Contains(strings.ToLower(pendingComment), "optional"),
 			}
 			if val != "" && len(val) <= 80 {
 				ev.Example = val

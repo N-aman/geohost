@@ -222,3 +222,50 @@ func inspectLatestBackup(dir string) (string, int64, float64) {
 	}
 	return latest, info.Size(), time.Since(info.ModTime()).Hours()
 }
+
+// DockerPruneHandler lets admins reclaim old/dangling images, exited containers,
+// and stale BuildKit cache directly from the System Health console.
+func DockerPruneHandler(deps AdminDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+
+		outC, _ := exec.CommandContext(ctx, "docker", "container", "prune", "-f", "--filter", "until=1h").CombinedOutput()
+		outI, _ := exec.CommandContext(ctx, "docker", "image", "prune", "-f").CombinedOutput()
+		outB, _ := exec.CommandContext(ctx, "docker", "builder", "prune", "-f", "--filter", "until=48h").CombinedOutput()
+
+		removedTags := 0
+		if deps.DB != nil && deps.Runtime != nil {
+			if projects, err := deps.DB.ListProjectsByStatus("approved"); err == nil {
+				for _, p := range projects {
+					if p.ProjectType == "dynamic" {
+						var keep []string
+						if p.StoragePath != "" {
+							keep = append(keep, p.StoragePath)
+						}
+						if sys, _ := deps.DB.GetSystemsConfig(p.ID); sys != nil && sys.CanaryDeploymentID > 0 {
+							keep = append(keep, "geohost/app-"+strconv.FormatInt(p.ID, 10)+":"+strconv.FormatInt(sys.CanaryDeploymentID, 10))
+						}
+						if rm, err := deps.Runtime.PruneProjectImages(ctx, p.ID, 2, keep...); err == nil {
+							removedTags += len(rm)
+						}
+					}
+				}
+			}
+		}
+
+		actor := GetUserIDFromContext(r)
+		deps.DB.RecordAuditLog(nil, "admin.docker_prune", &actor, "removed_tags="+strconv.Itoa(removedTags))
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"removed_tags": removedTags,
+			"containers":   strings.TrimSpace(string(outC)),
+			"images":       strings.TrimSpace(string(outI)),
+			"builder":      strings.TrimSpace(string(outB)),
+		})
+	}
+}
