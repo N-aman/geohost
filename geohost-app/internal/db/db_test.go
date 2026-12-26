@@ -179,3 +179,24 @@ func TestAnalyticsAggregation(t *testing.T) {
 		t.Errorf("expected 2 countries, got %d", len(summary.ByCountry))
 	}
 }
+
+func TestEmailPasswordRegisterAndAuth(t *testing.T) {
+	database := setupTestDB(t)
+
+	uid, err := database.CreatePasswordUser("dev@example.com", "StrongPass123", "Dev User")
+	if err != nil || uid <= 0 {
+		t.Fatalf("CreatePasswordUser failed: uid=%d err=%v", uid, err)
+	}
+	if _, err := database.CreatePasswordUser("dev@example.com", "StrongPass123", "Dup"); err != ErrEmailExists {
+		t.Fatalf("expected ErrEmailExists on duplicate, got %v", err)
+	}
+	if gotID, err := database.AuthUser("dev@example.com", "StrongPass123"); err != nil || gotID != uid {
+		t.Fatalf("AuthUser valid login failed: id=%d err=%v", gotID, err)
+	}
+	if _, err := database.AuthUser("dev@example.com", "WrongPass999"); err != ErrInvalidCredentials {
+		t.Fatalf("expected ErrInvalidCredentials for wrong password, got %v", err)
+	}
+	if _, err := database.AuthAdmin("dev@example.com", "StrongPass123"); err != ErrInvalidCredentials {
+		t.Fatalf("standard user must NOT pass AuthAdmin, got %v", err)
+	}
+}

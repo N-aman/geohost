@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
 
 export default function Login() {
+  const [mode, setMode] = useState('login') // 'login' | 'register'
+  const [displayName, setDisplayName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -92,15 +94,28 @@ export default function Login() {
     setSubmitting(true)
 
     try {
-      const res = await fetch('/login', {
+      const endpoint = mode === 'register' ? '/register' : '/login'
+      const payload = mode === 'register'
+        ? { email: email.trim(), password, display_name: displayName.trim() }
+        : { email: email.trim(), password }
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify(payload),
       })
 
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Invalid credentials')
+      const raw = await res.text()
+      let data = null
+      try {
+        data = raw ? JSON.parse(raw) : null
+      } catch {
+        data = null
+      }
+      if (!res.ok) {
+        throw new Error(data?.error || raw.trim() || (mode === 'register' ? 'Could not create account' : 'Invalid email or password'))
+      }
       navigate(from, { replace: true })
     } catch (err) {
       setError(err.message)
@@ -246,13 +261,51 @@ export default function Login() {
         }}>
           <div style={{ flex: 1, height: '1px', background: 'var(--border-subtle)' }} />
           <span style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
-            OR SIGN IN WITH EMAIL
+            {mode === 'register' ? 'OR CREATE ACCOUNT WITH EMAIL' : 'OR SIGN IN WITH EMAIL'}
           </span>
           <div style={{ flex: 1, height: '1px', background: 'var(--border-subtle)' }} />
         </div>
 
+        {/* Mode Toggle */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px', marginBottom: '14px', background: 'var(--bg-surface-subtle)', padding: '3px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)' }}>
+          {[{ id: 'login', label: 'Sign In' }, { id: 'register', label: 'Create Account' }].map(opt => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => { setMode(opt.id); setError('') }}
+              style={{
+                padding: '6px',
+                borderRadius: 'var(--radius-sm)',
+                border: 'none',
+                fontFamily: 'var(--font-mono)',
+                fontSize: '11px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                background: mode === opt.id ? 'var(--bg-surface-2)' : 'transparent',
+                color: mode === opt.id ? 'var(--accent-primary)' : 'var(--text-secondary)',
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
         {/* Form */}
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          {mode === 'register' && (
+            <div>
+              <label style={{ display: 'block', fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                DISPLAY NAME (OPTIONAL)
+              </label>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="Your name"
+                value={displayName}
+                onChange={e => setDisplayName(e.target.value)}
+              />
+            </div>
+          )}
           <div>
             <label style={{ display: 'block', fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', marginBottom: '4px' }}>
               EMAIL IDENTIFIER
@@ -269,7 +322,7 @@ export default function Login() {
 
           <div>
             <label style={{ display: 'block', fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-              PASSWORD
+              {mode === 'register' ? 'PASSWORD (MIN 8 CHARACTERS)' : 'PASSWORD'}
             </label>
             <input
               type="password"
@@ -277,6 +330,7 @@ export default function Login() {
               placeholder=""
               value={password}
               onChange={e => setPassword(e.target.value)}
+              minLength={mode === 'register' ? 8 : undefined}
               required
             />
           </div>
@@ -287,7 +341,7 @@ export default function Login() {
             className="btn-primary"
             style={{ width: '100%', padding: '9px 16px', marginTop: '6px' }}
           >
-            {submitting ? 'Verifying...' : 'Sign In →'}
+            {submitting ? 'Verifying...' : mode === 'register' ? 'Create Account →' : 'Sign In →'}
           </button>
         </form>
 

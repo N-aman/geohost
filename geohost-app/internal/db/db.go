@@ -30,6 +30,7 @@ var subdomainPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 
 var ErrProjectNotPending = fmt.Errorf("project is not in pending status")
 var ErrInvalidCredentials = fmt.Errorf("invalid email or password")
+var ErrEmailExists = fmt.Errorf("an account with this email already exists")
 var ErrInvalidSession = fmt.Errorf("invalid or expired session")
 var ErrUnauthorized = fmt.Errorf("unauthorized action")
 var ErrNotFound = fmt.Errorf("resource not found")
@@ -789,10 +790,60 @@ func (d *DB) FindOrCreateGoogleUser(email, googleID, displayName string) (int64,
 	return res.LastInsertId()
 }
 
-// AuthUser verifies email+password against the stored bcrypt hash.
-// For admin login, admin accounts have is_admin = 1.
+// CreatePasswordUser registers a new standard (non-admin) user with a bcrypt-hashed password.
+func (d *DB) CreatePasswordUser(email, password, displayName string) (int64, error) {
+	cleanEmail := strings.ToLower(strings.TrimSpace(email))
+	if !strings.Contains(cleanEmail, "@") || !strings.Contains(cleanEmail, ".") || len(cleanEmail) < 5 {
+		return 0, fmt.Errorf("please enter a valid email address")
+	}
+	if len(password) < 8 {
+		return 0, fmt.Errorf("password must be at least 8 characters long")
+	}
+	var existing int64
+	err := d.conn.QueryRow(`SELECT id FROM users WHERE LOWER(email) = ?`, cleanEmail).Scan(&existing)
+	if err == nil {
+		return 0, ErrEmailExists
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("checking existing user: %w", err)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return 0, fmt.Errorf("hashing password: %w", err)
+	}
+	name := strings.TrimSpace(displayName)
+	if name == "" {
+		if at := strings.Index(cleanEmail, "@"); at > 0 {
+			name = cleanEmail[:at]
+		}
+	}
+	res, err := d.conn.Exec(
+		`INSERT INTO users (email, password_hash, display_name, is_admin) VALUES (?, ?, ?, 0)`,
+		cleanEmail, string(hash), name,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("creating user: %w", err)
+	}
+	return res.LastInsertId()
+}
+
+// AuthUser verifies email+password against the stored bcrypt hash for any user
+// (standard users and admins). Use AuthAdmin for admin-only login gates.
 func (d *DB) AuthUser(email, password string) (int64, error) {
-	row := d.conn.QueryRow(`SELECT id, password_hash FROM users WHERE LOWER(email) = LOWER(?) AND is_admin = 1`, email)
+	return d.authUserInternal(email, password, false)
+}
+
+// AuthAdmin verifies email+password and requires is_admin = 1.
+func (d *DB) AuthAdmin(email, password string) (int64, error) {
+	return d.authUserInternal(email, password, true)
+}
+
+func (d *DB) authUserInternal(email, password string, adminOnly bool) (int64, error) {
+	query := `SELECT id, password_hash FROM users WHERE LOWER(email) = LOWER(?)`
+	if adminOnly {
+		query += ` AND is_admin = 1`
+	}
+	row := d.conn.QueryRow(query, email)
 	var id int64
 	var hash string
 	if err := row.Scan(&id, &hash); err != nil {
@@ -802,7 +853,7 @@ func (d *DB) AuthUser(email, password string) (int64, error) {
 		return 0, fmt.Errorf("querying user: %w", err)
 	}
 	if hash == "" {
-		// Google-only account without password
+		// OAuth-only account without password
 		return 0, ErrInvalidCredentials
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {

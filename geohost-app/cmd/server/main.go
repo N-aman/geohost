@@ -101,8 +101,10 @@ func main() {
 	}))
 
 	// 3. Authentication & OAuth Endpoints
+	mux.HandleFunc("/register", handlers.RegisterHandler(database))
+	mux.HandleFunc("/signup", handlers.RegisterHandler(database))
 	mux.HandleFunc("/login", handlers.LoginHandler(database))
-	mux.HandleFunc("/admin/login", handlers.LoginHandler(database))
+	mux.HandleFunc("/admin/login", handlers.AdminLoginHandler(database))
 	mux.HandleFunc("/auth/google", handlers.GoogleLoginHandler(database, cfg.GoogleClientID))
 	mux.HandleFunc("/auth/google/client-id", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

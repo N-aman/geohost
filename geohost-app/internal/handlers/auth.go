@@ -20,41 +20,101 @@ type contextKey string
 const userContextKey contextKey = "user_id"
 
 type loginRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email       string `json:"email"`
+	Password    string `json:"password"`
+	DisplayName string `json:"display_name,omitempty"`
 }
 
-// LoginHandler authenticates an admin via email + password and sets an HttpOnly cookie.
-func LoginHandler(database *db.DB) http.HandlerFunc {
+// RegisterHandler creates a new standard user account via email + password and sets an HttpOnly session cookie.
+func RegisterHandler(database *db.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req loginRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			WriteJSONError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		cleanEmail := strings.ToLower(strings.TrimSpace(req.Email))
+		userID, err := database.CreatePasswordUser(cleanEmail, req.Password, req.DisplayName)
+		if err != nil {
+			if errors.Is(err, db.ErrEmailExists) {
+				WriteJSONError(w, http.StatusConflict, "An account with this email already exists. Try signing in instead.")
+				return
+			}
+			WriteJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		token, err := database.CreateSession(userID, sessionTTL)
+		if err != nil {
+			log.Printf("register: error creating session: %v", err)
+			WriteJSONError(w, http.StatusInternalServerError, "failed to create session")
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     sessionCookieName,
+			Value:    token,
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   int(sessionTTL.Seconds()),
+		})
+		database.RecordAuditLog(nil, "auth.register", &userID, "email="+cleanEmail)
+		user, _ := database.GetUserByID(userID)
+		WriteJSON(w, http.StatusCreated, user)
+	}
+}
+
+// LoginHandler authenticates a user via email + password and sets an HttpOnly cookie.
+// Always returns structured JSON errors so frontend fetch callers never hit JSON parse failures.
+func LoginHandler(database *db.DB) http.HandlerFunc {
+	return loginHandlerInternal(database, false)
+}
+
+// AdminLoginHandler authenticates an administrator (is_admin = 1) via email + password.
+func AdminLoginHandler(database *db.DB) http.HandlerFunc {
+	return loginHandlerInternal(database, true)
+}
+
+func loginHandlerInternal(database *db.DB, adminOnly bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
 
 		var req loginRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid request body", http.StatusBadRequest)
+			WriteJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
 
 		cleanEmail := strings.ToLower(strings.TrimSpace(req.Email))
-		userID, err := database.AuthUser(cleanEmail, req.Password)
+		var userID int64
+		var err error
+		if adminOnly {
+			userID, err = database.AuthAdmin(cleanEmail, req.Password)
+		} else {
+			userID, err = database.AuthUser(cleanEmail, req.Password)
+		}
 		if err != nil {
 			if errors.Is(err, db.ErrInvalidCredentials) {
-				log.Printf("login: invalid credentials for email %q", cleanEmail)
-				http.Error(w, "invalid email or password", http.StatusUnauthorized)
+				log.Printf("login: invalid credentials for email %q (adminOnly=%v)", cleanEmail, adminOnly)
+				WriteJSONError(w, http.StatusUnauthorized, "Invalid email or password.")
 				return
 			}
 			log.Printf("login: error authenticating: %v", err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
+			WriteJSONError(w, http.StatusInternalServerError, "internal authentication error")
 			return
 		}
 
 		token, err := database.CreateSession(userID, sessionTTL)
 		if err != nil {
 			log.Printf("login: error creating session: %v", err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
+			WriteJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 
@@ -69,8 +129,7 @@ func LoginHandler(database *db.DB) http.HandlerFunc {
 		})
 
 		user, _ := database.GetUserByID(userID)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(user)
+		WriteJSON(w, http.StatusOK, user)
 	}
 }
 
