@@ -1,7 +1,9 @@
 package gitclone
 
 import (
+	"encoding/base64"
 	"net"
+	"strings"
 	"testing"
 )
 
@@ -68,5 +70,17 @@ func TestIsBlockedIP(t *testing.T) {
 		if IsBlockedIP(net.ParseIP(ipStr)) {
 			t.Errorf("expected %s to be allowed", ipStr)
 		}
+	}
+}
+
+func TestGitHubBasicAuthHeader(t *testing.T) {
+	hdr := GitHubBasicAuthHeader("gho_testtoken123")
+	if !strings.HasPrefix(hdr, "Authorization: Basic ") {
+		t.Fatalf("expected Basic auth header for Git smart HTTP, got %q", hdr)
+	}
+	b64 := strings.TrimPrefix(hdr, "Authorization: Basic ")
+	dec, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || string(dec) != "x-access-token:gho_testtoken123" {
+		t.Fatalf("unexpected decoded credentials: %q err=%v", string(dec), err)
 	}
 }

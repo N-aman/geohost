@@ -5,6 +5,7 @@ package gitclone
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"net"
@@ -180,6 +181,13 @@ func GitAvailable() bool {
 	return err == nil
 }
 
+// GitHubBasicAuthHeader builds the HTTP Basic header value required by
+// GitHub's HTTPS Git smart protocol for OAuth/App tokens ("x-access-token:<token>").
+func GitHubBasicAuthHeader(token string) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	return "Authorization: Basic " + encoded
+}
+
 // Clone performs a shallow, hardened clone of RepoURL into DestDir and strips .git/.
 func Clone(ctx context.Context, opts Options) (*CloneResult, error) {
 	parsed, err := ValidateGitURL(opts.RepoURL)
@@ -236,10 +244,12 @@ func Clone(ctx context.Context, opts Options) (*CloneResult, error) {
 		"GIT_TERMINAL_PROMPT=0",
 		"HOME=" + os.TempDir(),
 	}
+	var authHeaderVal string
 	if opts.AuthToken != "" && strings.EqualFold(parsed.Hostname(), "github.com") {
+		authHeaderVal = GitHubBasicAuthHeader(opts.AuthToken)
 		env = append(env, "GIT_CONFIG_COUNT=1",
 			"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
-			"GIT_CONFIG_VALUE_0=Authorization: Bearer "+opts.AuthToken)
+			"GIT_CONFIG_VALUE_0="+authHeaderVal)
 	}
 
 	args = append(args,
@@ -262,6 +272,9 @@ func Clone(ctx context.Context, opts Options) (*CloneResult, error) {
 		msg := strings.TrimSpace(stderr.String())
 		if opts.AuthToken != "" {
 			msg = strings.ReplaceAll(msg, opts.AuthToken, "[REDACTED]")
+		}
+		if authHeaderVal != "" {
+			msg = strings.ReplaceAll(msg, authHeaderVal, "[REDACTED]")
 		}
 		if len(msg) > 400 {
 			msg = msg[:400]
