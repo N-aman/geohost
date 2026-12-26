@@ -241,19 +241,30 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && resp.StatusCode == http.StatusOK && p.Assets != nil &&
 			resp.Header.Get("Content-Encoding") == "" &&
 			IsCacheableAsset(r.URL.Path, resp.Header.Get("Cache-Control")) &&
-			resp.ContentLength > 0 && resp.ContentLength <= maxEdgeCacheEntryBytes {
+			(resp.ContentLength == -1 || (resp.ContentLength > 0 && resp.ContentLength <= maxEdgeCacheEntryBytes)) {
 			body, err := io.ReadAll(io.LimitReader(resp.Body, maxEdgeCacheEntryBytes+1))
-			_ = resp.Body.Close()
 			if err == nil && len(body) <= maxEdgeCacheEntryBytes {
+				_ = resp.Body.Close()
 				key := cacheKey
 				if key == "" {
 					key = fmt.Sprintf("%d:%s", projectID, r.URL.Path)
 				}
 				p.Assets.Set(key, body, resp.Header.Get("Content-Type"), resp.Header.Get("Cache-Control"), resp.Header.Get("ETag"))
 				resp.Header.Set("X-GeoHost-Edge-Cache", "MISS")
+				resp.Body = io.NopCloser(bytes.NewReader(body))
+				resp.ContentLength = int64(len(body))
+				resp.Header.Del("Transfer-Encoding")
+			} else {
+				// Exceeds per-entry cap: stream full body seamlessly without truncation
+				origBody := resp.Body
+				resp.Body = struct {
+					io.Reader
+					io.Closer
+				}{
+					Reader: io.MultiReader(bytes.NewReader(body), origBody),
+					Closer: origBody,
+				}
 			}
-			resp.Body = io.NopCloser(bytes.NewReader(body))
-			resp.ContentLength = int64(len(body))
 		}
 		return nil
 	}
