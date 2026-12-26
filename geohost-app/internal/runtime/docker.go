@@ -18,13 +18,14 @@ import (
 )
 
 type Config struct {
-	Enabled       bool
-	Network       string // isolated bridge network (e.g. "geohost-apps")
-	Runtime       string // "" (auto-detect runsc/runc), "runsc" (gVisor), "runc"
-	MemoryMB      int64
-	CPUs          string
-	PIDsLimit     int64
-	BuildTimeout  time.Duration
+	Enabled        bool
+	Network        string // isolated bridge network (e.g. "geohost-apps")
+	Runtime        string // "" (auto-detect runsc/runc), "runsc" (gVisor), "runc"
+	MemoryMB       int64
+	CPUs           string
+	PIDsLimit      int64
+	BuildTimeout   time.Duration
+	ResolvConfPath string // persistent resolv.conf mounted :ro for runsc containers on user-defined bridges
 }
 
 type Capabilities struct {
@@ -390,6 +391,15 @@ func (m *Manager) RunContainer(ctx context.Context, imageTag string, opts BuildA
 	}
 	if m.caps.ActiveRuntime == "runsc" {
 		args = append(args, "--runtime", "runsc")
+		// gVisor's userspace netstack does not execute Docker's 127.0.0.11 loopback
+		// DNAT rules on user-defined bridge networks, causing all outbound DNS lookups
+		// to hang. Mount a read-only public resolv.conf unless the app uses private
+		// Docker-alias stack services (postgres/redis).
+		if !usesInternalStackDNS(opts.EnvVars) {
+			if resolvPath, err := m.ensureGVisorResolvConf(); err == nil {
+				args = append(args, "--volume", resolvPath+":/etc/resolv.conf:ro")
+			}
+		}
 	}
 	if envFilePath != "" {
 		args = append(args, "--env-file", envFilePath)
@@ -591,6 +601,33 @@ func runStreaming(cmd *exec.Cmd, logFn func(string)) error {
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+func usesInternalStackDNS(envVars map[string]string) bool {
+	if len(envVars) == 0 {
+		return false
+	}
+	return strings.Contains(envVars["DATABASE_URL"], "@postgres:") ||
+		strings.Contains(envVars["REDIS_URL"], "@redis:")
+}
+
+func (m *Manager) ensureGVisorResolvConf() (string, error) {
+	path := strings.TrimSpace(m.cfg.ResolvConfPath)
+	if path == "" {
+		path = filepath.Join(os.TempDir(), "geohost-gvisor-resolv.conf")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", err
+	}
+	content := []byte("nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions ndots:0\n")
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, content) {
+		_ = os.Chmod(path, 0o644)
+		return path, nil
+	}
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func isNextStaticExport(dir string) bool {

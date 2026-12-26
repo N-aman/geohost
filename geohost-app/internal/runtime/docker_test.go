@@ -89,3 +89,34 @@ func TestDetectProjectAndGenerateDockerfile(t *testing.T) {
 		t.Fatalf("unexpected nextjs static export detection: %+v", det)
 	}
 }
+
+func TestGVisorResolvConfAndStackDetection(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "nested", "gvisor-resolv.conf")
+	m := &Manager{cfg: Config{ResolvConfPath: p}}
+	got, err := m.ensureGVisorResolvConf()
+	if err != nil {
+		t.Fatalf("ensureGVisorResolvConf failed: %v", err)
+	}
+	if got != p {
+		t.Fatalf("expected %q, got %q", p, got)
+	}
+	data, err := os.ReadFile(got)
+	if err != nil {
+		t.Fatalf("reading resolv.conf: %v", err)
+	}
+	if !strings.Contains(string(data), "nameserver 1.1.1.1") || !strings.Contains(string(data), "nameserver 8.8.8.8") {
+		t.Fatalf("unexpected resolv.conf content: %q", string(data))
+	}
+	if usesInternalStackDNS(nil) {
+		t.Fatalf("nil env should not detect internal stack DNS")
+	}
+	if usesInternalStackDNS(map[string]string{"DATABASE_URL": "postgres://u:p@db.example.com:5432/app"}) {
+		t.Fatalf("external DB URL should not detect internal stack DNS")
+	}
+	if !usesInternalStackDNS(map[string]string{"DATABASE_URL": "postgres://geohost:pw@postgres:5432/app"}) {
+		t.Fatalf("internal postgres URL should detect internal stack DNS")
+	}
+	if !usesInternalStackDNS(map[string]string{"REDIS_URL": "redis://:pw@redis:6379/0"}) {
+		t.Fatalf("internal redis URL should detect internal stack DNS")
+	}
+}

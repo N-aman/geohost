@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -50,13 +51,14 @@ func main() {
 	scannerInstance := scanner.NewSafetyScanner()
 
 	runtimeMgr := runtime.NewManager(runtime.Config{
-		Enabled:      cfg.EnableDocker,
-		Network:      cfg.DockerNetwork,
-		Runtime:      cfg.DockerRuntime,
-		MemoryMB:     cfg.ContainerMemMB,
-		CPUs:         cfg.ContainerCPUs,
-		PIDsLimit:    cfg.ContainerPIDs,
-		BuildTimeout: cfg.BuildTimeout,
+		Enabled:        cfg.EnableDocker,
+		Network:        cfg.DockerNetwork,
+		Runtime:        cfg.DockerRuntime,
+		MemoryMB:       cfg.ContainerMemMB,
+		CPUs:           cfg.ContainerCPUs,
+		PIDsLimit:      cfg.ContainerPIDs,
+		BuildTimeout:   cfg.BuildTimeout,
+		ResolvConfPath: filepath.Join(filepath.Dir(cfg.DBPath), "gvisor-resolv.conf"),
 	})
 	gh := ghclient.NewClient(cfg.GitHubClientID, cfg.GitHubClientSecret, cfg.GitHubRedirectURL)
 	deployer := deploy.NewManager(database, cfg, box, cacheInstance, scannerInstance, runtimeMgr, gh)
