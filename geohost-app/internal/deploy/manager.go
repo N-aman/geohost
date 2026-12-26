@@ -249,6 +249,39 @@ func (m *Manager) flushLogs(deployID int64) {
 	}
 }
 
+func (m *Manager) recordDetectedEnvVars(project *db.ProjectDetail, deployID int64, workDir string) {
+	detected := runtime.DetectEnvVars(workDir)
+	if detected == nil {
+		detected = []runtime.DetectedEnvVar{}
+	}
+	if raw, err := json.Marshal(detected); err == nil {
+		_ = m.DB.SaveDetectedEnvVars(project.ID, string(raw))
+	}
+	if len(detected) == 0 {
+		return
+	}
+	meta, _ := m.DB.ListEnvVarMeta(project.ID)
+	configured := make(map[string]bool, len(meta))
+	for _, v := range meta {
+		configured[v.Key] = true
+	}
+	missing := make([]string, 0)
+	for _, dv := range detected {
+		if !configured[dv.Key] {
+			missing = append(missing, dv.Key)
+		}
+	}
+	if len(missing) > 0 {
+		preview := strings.Join(missing, ", ")
+		if len(missing) > 8 {
+			preview = strings.Join(missing[:8], ", ") + fmt.Sprintf(" (+%d more)", len(missing)-8)
+		}
+		m.emitLog(deployID, fmt.Sprintf("Env check: detected %d referenced var(s); %d not configured yet: %s (set in Project Workspace -> Env Vars)", len(detected), len(missing), preview))
+	} else {
+		m.emitLog(deployID, fmt.Sprintf("Env check: all %d detected var(s) are configured", len(detected)))
+	}
+}
+
 func (m *Manager) saveBuildManifest(deployID int64, project *db.ProjectDetail, framework, commitSHA, cacheKey string, cacheHit bool, env map[string]string) {
 	keys := make([]string, 0, len(env))
 	for k := range env {
@@ -537,6 +570,9 @@ func (m *Manager) DeployFromGitAsync(project *db.ProjectDetail, deployID int64, 
 		// Auto-provision co-located stack services if geohost-stack.yaml / stack.yaml is present
 		m.maybeAutoProvisionStack(ctx, project, deployID, workDir)
 
+		// Detect referenced env vars (.env.example + source code) and warn about missing ones
+		m.recordDetectedEnvVars(project, deployID, workDir)
+
 		// Smart auto-promotion: if user left Runtime on "static" when deploying a Git/GitHub
 		// dynamic framework repo (e.g. Next.js SSR, Express, FastAPI, Go, Dockerfile) with no
 		// root index.html and no manual static build command, automatically promote to dynamic!
@@ -660,6 +696,7 @@ func (m *Manager) deployDynamicWorkspace(
 	}
 
 	// 1. Security scan for dynamic app source & Dockerfile
+	m.recordDetectedEnvVars(project, deployID, sourceDir)
 	m.emitLog(deployID, "Scanning dynamic app source and Dockerfile for dangerous patterns...")
 	report, err := m.Scanner.ScanDockerfileDirectory(sourceDir)
 	if err != nil {

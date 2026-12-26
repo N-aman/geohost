@@ -450,3 +450,31 @@ func (d *DB) UpdateDomainSSLStatus(domainID int64, status string, expiresAt *tim
 	}
 	return nil
 }
+
+// --- Auto-detected Environment Variables ---
+
+func (d *DB) SaveDetectedEnvVars(projectID int64, jsonStr string) error {
+	if strings.TrimSpace(jsonStr) == "" {
+		jsonStr = "[]"
+	}
+	_, err := d.conn.Exec(
+		`UPDATE projects SET detected_env_vars = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		jsonStr, projectID,
+	)
+	return err
+}
+
+func (d *DB) GetDetectedEnvVars(projectID int64) (string, error) {
+	var raw string
+	err := d.conn.QueryRow(`SELECT COALESCE(detected_env_vars, '[]') FROM projects WHERE id = ?`, projectID).Scan(&raw)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "[]", nil
+		}
+		return "[]", err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return "[]", nil
+	}
+	return raw, nil
+}

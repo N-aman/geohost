@@ -339,9 +339,10 @@ func DeployGitHandler(deps APIv1Deps) http.HandlerFunc {
 			StartCommand   string `json:"start_command"`
 			OutputDir      string `json:"output_dir"`
 			ContainerPort  int    `json:"container_port"`
-			AutoDeploy     bool   `json:"auto_deploy"`
-			IsPublic       *bool  `json:"is_public"`
-			SPAFallback    *bool  `json:"spa_fallback"`
+			AutoDeploy     bool              `json:"auto_deploy"`
+			IsPublic       *bool             `json:"is_public"`
+			SPAFallback    *bool             `json:"spa_fallback"`
+			EnvVars        map[string]string `json:"env_vars"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			WriteJSONError(w, http.StatusBadRequest, "invalid JSON payload")
@@ -413,6 +414,26 @@ func DeployGitHandler(deps APIv1Deps) http.HandlerFunc {
 			return
 		}
 
+		// Encrypt & store any env vars supplied during pre-deploy inspection
+		savedEnvCount := 0
+		for rawK, rawV := range req.EnvVars {
+			k := strings.TrimSpace(rawK)
+			if rawV == "" || !db.ValidEnvKey(k) {
+				continue
+			}
+			if savedEnvCount >= deps.Cfg.MaxEnvVarsPerProj {
+				break
+			}
+			if enc, err := deps.Box.Encrypt(rawV); err == nil {
+				if err := deps.DB.UpsertEnvVar(projectID, k, enc, true); err == nil {
+					savedEnvCount++
+				}
+			}
+		}
+		if savedEnvCount > 0 {
+			deps.DB.RecordAuditLog(&projectID, "env.bulk_updated", &uid, fmt.Sprintf("pre_deploy_count=%d", savedEnvCount))
+		}
+
 		// Always generate a per-project webhook secret for GitHub repos
 		var ghToken string
 		webhookCreated := false
@@ -457,6 +478,98 @@ func DeployGitHandler(deps APIv1Deps) http.HandlerFunc {
 			"project_type":    projectType,
 			"webhook_created": webhookCreated,
 			"message":         "Repository clone & deployment queued",
+		})
+	}
+}
+
+// InspectRepoHandler performs a fast, SSRF-safe shallow clone to auto-detect
+// framework, recommended runtime, container port, and referenced env vars before deploying.
+func InspectRepoHandler(deps APIv1Deps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		uid := GetUserIDFromContext(r)
+		var req struct {
+			RepoURL      string `json:"repo_url"`
+			RepoFullName string `json:"repo_full_name"`
+			Branch       string `json:"branch"`
+			RootDir      string `json:"root_dir"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+			WriteJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+			return
+		}
+		repoURL := strings.TrimSpace(req.RepoURL)
+		if req.RepoFullName != "" && repoURL == "" {
+			repoURL = fmt.Sprintf("https://github.com/%s.git", strings.Trim(req.RepoFullName, "/"))
+		}
+		if _, err := gitclone.ValidateGitURL(repoURL); err != nil {
+			WriteJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		branch := strings.TrimSpace(req.Branch)
+		if branch == "" {
+			branch = "main"
+		}
+		if err := gitclone.ValidateBranch(branch); err != nil {
+			WriteJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		var ghToken string
+		if req.RepoFullName != "" {
+			if encTok, err := deps.DB.GetGitHubTokenEnc(uid); err == nil && encTok != "" {
+				ghToken, _ = deps.Box.Decrypt(encTok)
+			}
+		}
+
+		tmpDir, err := os.MkdirTemp(filepath.Join(deps.Cfg.DataDir, "quarantine"), "inspect_")
+		if err != nil {
+			WriteJSONError(w, http.StatusInternalServerError, "failed creating temp workspace")
+			return
+		}
+		defer os.RemoveAll(tmpDir)
+
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		if _, err := gitclone.Clone(ctx, gitclone.Options{
+			RepoURL:   repoURL,
+			Branch:    branch,
+			DestDir:   tmpDir,
+			AuthToken: ghToken,
+			MaxBytes:  deps.Cfg.MaxExtractedBytes,
+			Timeout:   25 * time.Second,
+		}); err != nil {
+			WriteJSONError(w, http.StatusBadGateway, "could not inspect repository: "+err.Error())
+			return
+		}
+
+		workDir := tmpDir
+		if rootDir := strings.TrimSpace(req.RootDir); rootDir != "" {
+			clean := filepath.Clean(filepath.FromSlash(rootDir))
+			if !strings.HasPrefix(clean, "..") && !filepath.IsAbs(clean) {
+				if info, err := os.Stat(filepath.Join(tmpDir, clean)); err == nil && info.IsDir() {
+					workDir = filepath.Join(tmpDir, clean)
+				}
+			}
+		}
+
+		detected := runtime.DetectProject(workDir)
+		envVars := runtime.DetectEnvVars(workDir)
+		if envVars == nil {
+			envVars = []runtime.DetectedEnvVar{}
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"framework":        detected.Framework,
+			"recommended_type": detected.Type,
+			"build_command":    detected.BuildCommand,
+			"start_command":    detected.StartCommand,
+			"output_dir":       detected.OutputDir,
+			"container_port":   detected.ContainerPort,
+			"has_dockerfile":   detected.HasDockerfile,
+			"env_vars":         envVars,
 		})
 	}
 }
@@ -672,6 +785,35 @@ func handleProjectDelete(deps APIv1Deps, w http.ResponseWriter, uid int64, p *db
 }
 
 func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, uid int64, p *db.ProjectDetail, tail []string) {
+	// GET /api/v1/projects/{id}/env/detected -> detected & missing env vars
+	if len(tail) > 0 && tail[0] == "detected" && r.Method == http.MethodGet {
+		raw, _ := deps.DB.GetDetectedEnvVars(p.ID)
+		var detected []runtime.DetectedEnvVar
+		_ = json.Unmarshal([]byte(raw), &detected)
+		if detected == nil {
+			detected = []runtime.DetectedEnvVar{}
+		}
+		meta, _ := deps.DB.ListEnvVarMeta(p.ID)
+		configured := make(map[string]bool, len(meta))
+		cfgList := make([]string, 0, len(meta))
+		for _, v := range meta {
+			configured[v.Key] = true
+			cfgList = append(cfgList, v.Key)
+		}
+		missing := make([]runtime.DetectedEnvVar, 0)
+		for _, dv := range detected {
+			if !configured[dv.Key] {
+				missing = append(missing, dv)
+			}
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"detected":   detected,
+			"configured": cfgList,
+			"missing":    missing,
+		})
+		return
+	}
+
 	switch r.Method {
 	case http.MethodGet:
 		vars, err := deps.DB.ListEnvVarMeta(p.ID)
@@ -683,10 +825,11 @@ func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, ui
 
 	case http.MethodPost, http.MethodPut:
 		var req struct {
-			Key      string `json:"key"`
-			Value    string `json:"value"`
-			IsSecret *bool  `json:"is_secret"`
-			Bulk     string `json:"bulk"`
+			Key      string            `json:"key"`
+			Value    string            `json:"value"`
+			IsSecret *bool             `json:"is_secret"`
+			Bulk     string            `json:"bulk"`
+			Values   map[string]string `json:"values"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 512<<10)).Decode(&req); err != nil {
 			WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
@@ -695,6 +838,27 @@ func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, ui
 		isSecret := true
 		if req.IsSecret != nil {
 			isSecret = *req.IsSecret
+		}
+
+		// Structured batch save (from missing env var prompt UI)
+		if len(req.Values) > 0 {
+			added := 0
+			for rawK, rawV := range req.Values {
+				k := strings.TrimSpace(rawK)
+				if rawV == "" || !db.ValidEnvKey(k) {
+					continue
+				}
+				enc, err := deps.Box.Encrypt(rawV)
+				if err != nil {
+					continue
+				}
+				if err := deps.DB.UpsertEnvVar(p.ID, k, enc, isSecret); err == nil {
+					added++
+				}
+			}
+			deps.DB.RecordAuditLog(&p.ID, "env.bulk_updated", &uid, fmt.Sprintf("count=%d", added))
+			WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "imported": added})
+			return
 		}
 
 		// Bulk .env paste support

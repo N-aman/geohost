@@ -81,6 +81,13 @@ export default function Upload() {
   const [ghBranches, setGhBranches] = useState([])
   const [ghLoading, setGhLoading] = useState(false)
 
+  // Pre-deploy repo inspection & auto-detected env vars
+  const [inspecting, setInspecting] = useState(false)
+  const [inspectInfo, setInspectInfo] = useState(null)
+  const [detectedEnv, setDetectedEnv] = useState([])
+  const [envValues, setEnvValues] = useState({})
+  const [showEnvStep, setShowEnvStep] = useState(false)
+
   // Lifecycle: 'idle' | 'uploading' | 'building' | 'success' | 'review' | 'failed'
   const [phase, setPhase] = useState('idle')
   const [resultData, setResultData] = useState(null)
@@ -127,19 +134,61 @@ export default function Upload() {
     }
   }
 
+  const inspectRepo = async ({ url, fullName, branch }) => {
+    const cleanUrl = (url || '').trim()
+    const cleanFull = (fullName || '').trim()
+    if (!cleanFull && !cleanUrl.startsWith('https://')) return
+    setInspecting(true)
+    setInspectInfo(null)
+    try {
+      const res = await fetch('/api/v1/deploy/inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          repo_url: cleanUrl,
+          repo_full_name: cleanFull,
+          branch: (branch || 'main').trim(),
+          root_dir: rootDir.trim(),
+        }),
+      })
+      if (!res.ok) return
+      const info = await res.json()
+      setInspectInfo(info)
+      if (info.recommended_type === 'dynamic' || info.recommended_type === 'static') {
+        setProjectType(info.recommended_type)
+      }
+      if (info.container_port > 0) setContainerPort(info.container_port)
+      const vars = Array.isArray(info.env_vars) ? info.env_vars : []
+      setDetectedEnv(vars)
+      if (vars.length > 0) setShowEnvStep(true)
+    } catch {
+      // Non-fatal: deploy can still proceed and detect during build
+    } finally {
+      setInspecting(false)
+    }
+  }
+
   const handleSelectRepo = async (fullName) => {
     setSelectedRepo(fullName)
+    setInspectInfo(null)
+    setDetectedEnv([])
     const repo = ghRepos.find(r => r.full_name === fullName)
+    const nextUrl = repo ? repo.clone_url : ''
+    const nextBranch = repo ? (repo.default_branch || 'main') : repoBranch
     if (repo) {
-      setRepoUrl(repo.clone_url)
-      setRepoBranch(repo.default_branch || 'main')
+      setRepoUrl(nextUrl)
+      setRepoBranch(nextBranch)
       if (!subdomain) {
         setSubdomain(repo.name.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 40))
       }
     }
     if (fullName) {
-      const res = await fetch(`/api/v1/github/branches?repo=${encodeURIComponent(fullName)}`, { credentials: 'include' })
-      if (res.ok) setGhBranches(await res.json())
+      fetch(`/api/v1/github/branches?repo=${encodeURIComponent(fullName)}`, { credentials: 'include' })
+        .then(r => (r.ok ? r.json() : []))
+        .then(setGhBranches)
+        .catch(() => {})
+      inspectRepo({ url: nextUrl, fullName, branch: nextBranch })
     }
   }
 
@@ -232,6 +281,9 @@ export default function Upload() {
             container_port: Number(containerPort) || 3000,
             auto_deploy: tab === 'github' ? autoDeploy : false,
             is_public: isPublic,
+            env_vars: Object.fromEntries(
+              Object.entries(envValues).filter(([, v]) => typeof v === 'string' && v.trim() !== '')
+            ),
           }),
         })
       }
@@ -700,6 +752,84 @@ geohost deploy ./dist --subdomain ${subdomain || 'my-app'} --type ${projectType}
                 </div>
               )}
             </div>
+
+            {/* Auto-Detected Requirements & Env Vars (Git / GitHub) */}
+            {(tab === 'git' || tab === 'github') && (
+              <div className="inst-panel-inset" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                  <div>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                      04 // AUTO-DETECTED CONFIG &amp; ENV VARS
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', marginTop: '2px' }}>
+                      {inspecting
+                        ? 'Scanning repository for framework and required environment variables...'
+                        : inspectInfo
+                          ? `Detected ${inspectInfo.framework} (${inspectInfo.recommended_type}${inspectInfo.container_port ? `, port ${inspectInfo.container_port}` : ''}) · ${detectedEnv.length} env var(s) referenced`
+                          : 'Inspect the repo before deploying to catch required API keys and runtime settings automatically.'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => inspectRepo({ url: repoUrl, fullName: tab === 'github' ? selectedRepo : '', branch: repoBranch })}
+                    disabled={inspecting || (tab === 'github' ? !selectedRepo : !repoUrl.trim().startsWith('https://'))}
+                    className="btn-secondary"
+                    style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', padding: '5px 10px' }}
+                  >
+                    {inspecting ? 'Scanning...' : detectedEnv.length > 0 || inspectInfo ? '↻ Re-scan Repo' : 'Scan Repo Requirements'}
+                  </button>
+                </div>
+
+                {detectedEnv.length > 0 && (
+                  <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                      <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--accent-primary)', fontWeight: 600 }}>
+                        {detectedEnv.length} ENVIRONMENT VARIABLE(S) DETECTED — ENTER VALUES TO ENCRYPT &amp; INJECT (OPTIONAL)
+                      </span>
+                      <button type="button" onClick={() => setShowEnvStep(!showEnvStep)} className="btn-secondary" style={{ fontSize: '10px', padding: '2px 8px', fontFamily: 'var(--font-mono)' }}>
+                        {showEnvStep ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
+                    {showEnvStep && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '260px', overflowY: 'auto', paddingRight: '4px' }}>
+                        {detectedEnv.map(ev => (
+                          <div key={ev.key} style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 1fr) 1.4fr', gap: '8px', alignItems: 'center' }}>
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <code style={{ fontSize: '11px', fontWeight: 600 }}>{ev.key}</code>
+                                <span style={{
+                                  fontSize: '9px',
+                                  fontFamily: 'var(--font-mono)',
+                                  padding: '1px 5px',
+                                  borderRadius: '3px',
+                                  background: ev.source === 'env.example' ? 'var(--accent-subtle)' : 'var(--bg-surface-2)',
+                                  color: ev.source === 'env.example' ? 'var(--accent-primary)' : 'var(--text-tertiary)',
+                                  border: '1px solid var(--border-subtle)',
+                                }}>
+                                  {ev.source}
+                                </span>
+                              </div>
+                              {ev.description && (
+                                <div style={{ fontSize: '10px', color: 'var(--text-tertiary)', marginTop: '2px' }}>{ev.description}</div>
+                              )}
+                            </div>
+                            <input
+                              type="password"
+                              className="form-input"
+                              autoComplete="off"
+                              placeholder={ev.example || 'Leave blank to skip / add later'}
+                              value={envValues[ev.key] || ''}
+                              onChange={e => setEnvValues(prev => ({ ...prev, [ev.key]: e.target.value }))}
+                              style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Visibility */}
             {tab !== 'cli' && (

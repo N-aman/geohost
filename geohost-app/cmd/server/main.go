@@ -172,6 +172,7 @@ func main() {
 	mux.HandleFunc("/api/v1/deploy/files", handlers.RequireAPIAuth(database, "deploy", handlers.DeployFilesHandler(apiDeps)))
 	mux.HandleFunc("/api/v1/deploy/inline", handlers.RequireAPIAuth(database, "deploy", handlers.DeployInlineHandler(apiDeps)))
 	mux.HandleFunc("/api/v1/deploy/git", handlers.RequireAPIAuth(database, "deploy", handlers.DeployGitHandler(apiDeps)))
+	mux.HandleFunc("/api/v1/deploy/inspect", handlers.RequireAPIAuth(database, "deploy", handlers.InspectRepoHandler(apiDeps)))
 
 	mux.HandleFunc("/api/v1/projects", handlers.RequireAPIAuth(database, "read", handlers.ProjectsListHandler(apiDeps)))
 	mux.HandleFunc("/api/v1/projects/", handlers.RequireAPIAuth(database, "read", handlers.ProjectRouterHandler(apiDeps)))

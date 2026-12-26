@@ -12,6 +12,8 @@ export default function ProjectDetail() {
   const [project, setProject] = useState(null)
   const [deployments, setDeployments] = useState([])
   const [envVars, setEnvVars] = useState([])
+  const [missingEnv, setMissingEnv] = useState([])
+  const [missingEnvDraft, setMissingEnvDraft] = useState({})
   const [domains, setDomains] = useState([])
   const [systems, setSystems] = useState(null)
   const [breaker, setBreaker] = useState(null)
@@ -68,9 +70,10 @@ export default function ProjectDetail() {
         auto_deploy: !!p.auto_deploy,
       })
 
-      const [dRes, eRes, dmRes, sRes, svRes, prRes] = await Promise.all([
+      const [dRes, eRes, edRes, dmRes, sRes, svRes, prRes] = await Promise.all([
         fetch(`/api/v1/projects/${id}/deployments`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/env`, { credentials: 'include' }),
+        fetch(`/api/v1/projects/${id}/env/detected`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/domains`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/systems`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/services`, { credentials: 'include' }),
@@ -78,6 +81,10 @@ export default function ProjectDetail() {
       ])
       if (dRes.ok) setDeployments(await dRes.json())
       if (eRes.ok) setEnvVars(await eRes.json())
+      if (edRes.ok) {
+        const ed = await edRes.json()
+        setMissingEnv(Array.isArray(ed.missing) ? ed.missing : [])
+      }
       if (dmRes.ok) setDomains(await dmRes.json())
       if (sRes.ok) {
         const sd = await sRes.json()
@@ -317,6 +324,29 @@ export default function ProjectDetail() {
     loadAll()
   }
 
+  const handleSaveMissingEnv = async (redeployAfter = false) => {
+    const values = Object.fromEntries(
+      Object.entries(missingEnvDraft).filter(([, v]) => typeof v === 'string' && v.trim() !== '')
+    )
+    if (Object.keys(values).length === 0) {
+      return setToast({ type: 'error', message: 'Enter at least one environment variable value.' })
+    }
+    const res = await fetch(`/api/v1/projects/${id}/env`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ values, is_secret: true }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Failed saving variables' })
+    setMissingEnvDraft({})
+    setToast({ type: 'success', message: `Saved ${data.imported} encrypted variable(s)${redeployAfter ? ' — redeploying...' : '.'}` })
+    await loadAll()
+    if (redeployAfter && project?.repo_url) {
+      await handleRedeploy()
+    }
+  }
+
   const handleAddDomain = async (e) => {
     e.preventDefault()
     const res = await fetch(`/api/v1/projects/${id}/domains`, {
@@ -404,7 +434,7 @@ export default function ProjectDetail() {
   const tabs = [
     { id: 'deployments', label: 'Deployments & Manifests' },
     { id: 'systems', label: `Systems & Stack${services.length ? ` (${services.length})` : ''}` },
-    { id: 'env', label: `Env Vars (${envVars.length})` },
+    { id: 'env', label: `Env Vars (${envVars.length}${missingEnv.length ? ` · ${missingEnv.length} missing` : ''})` },
     { id: 'domains', label: `Custom Domains (${domains.length})` },
     ...(isDynamic ? [{ id: 'runtime', label: 'Container Runtime' }] : []),
     { id: 'settings', label: 'Settings' },
@@ -464,6 +494,21 @@ export default function ProjectDetail() {
       {/* DEPLOYMENTS */}
       {tab === 'deployments' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {missingEnv.length > 0 && (
+            <div className="inst-panel" style={{ borderColor: 'var(--accent-primary)', background: 'var(--accent-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+              <div style={{ fontSize: '12px' }}>
+                <strong style={{ color: 'var(--accent-primary)', fontFamily: 'var(--font-mono)' }}>
+                  ⚠ {missingEnv.length} REFERENCED ENV VAR(S) NOT CONFIGURED
+                </strong>
+                <div style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', fontSize: '11px', marginTop: '3px' }}>
+                  {missingEnv.slice(0, 6).map(v => v.key).join(', ')}{missingEnv.length > 6 ? ` (+${missingEnv.length - 6} more)` : ''}
+                </div>
+              </div>
+              <button onClick={() => setTab('env')} className="btn-primary" style={{ fontSize: '11px', padding: '6px 12px' }}>
+                Configure Env Vars →
+              </button>
+            </div>
+          )}
           <div className="inst-table-container">
             <table className="inst-table">
               <thead>
@@ -733,6 +778,60 @@ export default function ProjectDetail() {
       {/* ENV VARS */}
       {tab === 'env' && (
         <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '16px' }}>
+          {missingEnv.length > 0 && (
+            <div className="inst-panel" style={{ borderColor: 'var(--accent-primary)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '15px', color: 'var(--accent-primary)' }}>
+                    Detected Missing Variables ({missingEnv.length})
+                  </h3>
+                  <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                    GeoHost detected these keys in your repository&apos;s <code>.env.example</code> or source code. Fill in any you need, then save and redeploy.
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button type="button" onClick={() => handleSaveMissingEnv(false)} className="btn-secondary">Save Entered</button>
+                  {project.repo_url && (
+                    <button type="button" onClick={() => handleSaveMissingEnv(true)} className="btn-primary">Save &amp; Redeploy →</button>
+                  )}
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {missingEnv.map(ev => (
+                  <div key={ev.key} style={{ display: 'grid', gridTemplateColumns: 'minmax(190px, 1fr) 1.5fr', gap: '10px', alignItems: 'center' }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <code style={{ fontSize: '12px', fontWeight: 600 }}>{ev.key}</code>
+                        <span style={{
+                          fontSize: '9px',
+                          fontFamily: 'var(--font-mono)',
+                          padding: '1px 5px',
+                          borderRadius: '3px',
+                          background: ev.source === 'env.example' ? 'var(--accent-subtle)' : 'var(--bg-surface-2)',
+                          color: ev.source === 'env.example' ? 'var(--accent-primary)' : 'var(--text-tertiary)',
+                          border: '1px solid var(--border-subtle)',
+                        }}>
+                          {ev.source}
+                        </span>
+                      </div>
+                      {ev.description && (
+                        <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', marginTop: '2px' }}>{ev.description}</div>
+                      )}
+                    </div>
+                    <input
+                      type="password"
+                      className="form-input"
+                      autoComplete="off"
+                      placeholder={ev.example || 'Enter value (optional)'}
+                      value={missingEnvDraft[ev.key] || ''}
+                      onChange={e => setMissingEnvDraft(prev => ({ ...prev, [ev.key]: e.target.value }))}
+                      style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="inst-panel">
             <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>Encrypted Environment Variables</h3>
             <p style={{ margin: '0 0 14px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
