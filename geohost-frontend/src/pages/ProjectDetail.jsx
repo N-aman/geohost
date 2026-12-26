@@ -1191,7 +1191,7 @@ export default function ProjectDetail() {
         <div className="inst-panel">
           <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>Custom Domains &amp; On-Demand TLS</h3>
           <p style={{ margin: '0 0 14px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
-            Point your domain CNAME to <code>{project.subdomain}.geohost.site</code> and verify ownership via DNS TXT record. Verified domains are automatically authorized for Caddy On-Demand TLS (DNS-only) or Cloudflare for SaaS.
+            Point an <strong>A record</strong> for your domain to <code>140.245.15.139</code> (if using Cloudflare DNS, keep proxy <strong>OFF / DNS only</strong>) and verify ownership via the DNS TXT record below. Once verified, Caddy automatically issues and renews a free Let&apos;s Encrypt TLS certificate on the first HTTPS visit.
           </p>
           <form onSubmit={handleAddDomain} style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
             <input className="form-input" placeholder="app.example.com" value={newDomain} onChange={e => setNewDomain(e.target.value)} style={{ fontFamily: 'var(--font-mono)' }} required />
@@ -1216,9 +1216,12 @@ export default function ProjectDetail() {
                 </div>
               </div>
               {d.status !== 'verified' && (
-                <div style={{ marginTop: '10px', fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', background: '#0b0b0a', padding: '10px', borderRadius: 'var(--radius-sm)' }}>
-                  TXT Record Host: <code>_geohost-verify.{d.domain}</code><br />
-                  TXT Record Value: <code>geohost-verify={d.verification_token}</code>
+                <div style={{ marginTop: '10px', fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', background: '#0b0b0a', padding: '10px', borderRadius: 'var(--radius-sm)', lineHeight: '1.7' }}>
+                  <strong>1. Traffic Routing (A Record, DNS-only):</strong><br />
+                  Host: <code>{d.domain}</code> &nbsp;|&nbsp; Value: <code>140.245.15.139</code><br />
+                  <strong>2. Ownership Verification (TXT Record):</strong><br />
+                  Host: <code>_geohost-verify.{d.domain}</code><br />
+                  Value: <code>geohost-verify={d.verification_token}</code>
                 </div>
               )}
             </div>
