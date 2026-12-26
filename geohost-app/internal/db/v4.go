@@ -478,3 +478,25 @@ func (d *DB) GetDetectedEnvVars(projectID int64) (string, error) {
 	}
 	return raw, nil
 }
+
+// --- Post-deploy Synthetic Health Probe ---
+
+func (d *DB) SaveProjectProbe(projectID int64, jsonStr string) error {
+	_, err := d.conn.Exec(
+		`UPDATE projects SET last_probe = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		jsonStr, projectID,
+	)
+	return err
+}
+
+func (d *DB) GetProjectProbe(projectID int64) (string, error) {
+	var raw string
+	err := d.conn.QueryRow(`SELECT COALESCE(last_probe, '') FROM projects WHERE id = ?`, projectID).Scan(&raw)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	return raw, nil
+}

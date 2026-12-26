@@ -721,8 +721,9 @@ func (m *Manager) deployDynamicWorkspace(
 	// 2. Auto-generate hardened non-root Dockerfile if repo doesn't have one
 	dockerfilePath := filepath.Join(sourceDir, "Dockerfile")
 	if _, err := os.Stat(dockerfilePath); os.IsNotExist(err) {
-		m.emitLog(deployID, fmt.Sprintf("No Dockerfile found; generating hardened %s Dockerfile (non-root UID 10001)...", detected.Framework))
-		df, err := runtime.GenerateDockerfile(detected, containerPort, project.StartCommand)
+		useBK := m.Runtime.Capabilities().BuildKitAvailable
+		m.emitLog(deployID, fmt.Sprintf("No Dockerfile found; generating hardened %s Dockerfile (non-root UID 10001, buildkit=%v)...", detected.Framework, useBK))
+		df, err := runtime.GenerateDockerfileWithBuildKit(detected, containerPort, project.StartCommand, useBK)
 		if err != nil {
 			return err
 		}
@@ -819,6 +820,13 @@ func (m *Manager) deployDynamicWorkspace(
 		_ = m.Runtime.StopAndRemove(ctx, containerID)
 		return err
 	}
+
+	// 5b. Post-deploy synthetic HTTP smoke probe (surfaces broken SSR/503/missing keys immediately)
+	probeRep := runtime.RunSyntheticProbe(ctx, hostPort)
+	if rawProbe, err := json.Marshal(probeRep); err == nil {
+		_ = m.DB.SaveProjectProbe(project.ID, string(rawProbe))
+	}
+	m.emitLog(deployID, "Synthetic probe: "+probeRep.Summary)
 
 	// 6. Atomic traffic cutover + remove old container
 	oldContainer := project.RuntimeContainerID

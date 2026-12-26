@@ -125,7 +125,7 @@ server {
     }
 
     # Admin backend API calls (including v3 audit logs)
-    location ~ ^/admin/(projects|approve|reject|files|suspend|unsuspend|delete|preview|audit-logs) {
+    location ~ ^/admin/(projects|approve|reject|files|suspend|unsuspend|delete|preview|audit-logs|system-health) {
         proxy_pass http://127.0.0.1:8080;
     }
 

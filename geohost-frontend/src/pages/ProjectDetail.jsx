@@ -14,6 +14,8 @@ export default function ProjectDetail() {
   const [envVars, setEnvVars] = useState([])
   const [missingEnv, setMissingEnv] = useState([])
   const [missingEnvDraft, setMissingEnvDraft] = useState({})
+  const [probe, setProbe] = useState(null)
+  const [probing, setProbing] = useState(false)
   const [domains, setDomains] = useState([])
   const [systems, setSystems] = useState(null)
   const [breaker, setBreaker] = useState(null)
@@ -70,10 +72,11 @@ export default function ProjectDetail() {
         auto_deploy: !!p.auto_deploy,
       })
 
-      const [dRes, eRes, edRes, dmRes, sRes, svRes, prRes] = await Promise.all([
+      const [dRes, eRes, edRes, pbRes, dmRes, sRes, svRes, prRes] = await Promise.all([
         fetch(`/api/v1/projects/${id}/deployments`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/env`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/env/detected`, { credentials: 'include' }),
+        fetch(`/api/v1/projects/${id}/probe`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/domains`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/systems`, { credentials: 'include' }),
         fetch(`/api/v1/projects/${id}/services`, { credentials: 'include' }),
@@ -85,6 +88,7 @@ export default function ProjectDetail() {
         const ed = await edRes.json()
         setMissingEnv(Array.isArray(ed.missing) ? ed.missing : [])
       }
+      if (pbRes.ok) setProbe(await pbRes.json())
       if (dmRes.ok) setDomains(await dmRes.json())
       if (sRes.ok) {
         const sd = await sRes.json()
@@ -324,6 +328,19 @@ export default function ProjectDetail() {
     loadAll()
   }
 
+  const handleRunProbe = async () => {
+    setProbing(true)
+    try {
+      const res = await fetch(`/api/v1/projects/${id}/probe?live=1`, { method: 'POST', credentials: 'include' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) return setToast({ type: 'error', message: data.error || 'Probe failed' })
+      setProbe(data)
+      setToast({ type: data.ok ? 'success' : 'error', message: data.summary || 'Probe complete' })
+    } finally {
+      setProbing(false)
+    }
+  }
+
   const handleSaveMissingEnv = async (redeployAfter = false) => {
     const values = Object.fromEntries(
       Object.entries(missingEnvDraft).filter(([, v]) => typeof v === 'string' && v.trim() !== '')
@@ -506,6 +523,38 @@ export default function ProjectDetail() {
               </div>
               <button onClick={() => setTab('env')} className="btn-primary" style={{ fontSize: '11px', padding: '6px 12px' }}>
                 Configure Env Vars →
+              </button>
+            </div>
+          )}
+          {isDynamic && (
+            <div className="inst-panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+              <div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', fontWeight: 600, color: probe?.ok ? 'var(--state-live)' : probe?.checked_at ? 'var(--accent-primary)' : 'var(--text-tertiary)' }}>
+                  {probe?.ok ? '● SYNTHETIC PROBE HEALTHY' : probe?.checked_at ? '● SYNTHETIC PROBE DEGRADED' : '○ SYNTHETIC PROBE NOT RUN YET'}
+                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-secondary)', marginTop: '3px' }}>
+                  {probe?.summary || 'Checks / and /api/health directly inside the running container.'}
+                </div>
+                {Array.isArray(probe?.routes) && probe.routes.length > 0 && (
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
+                    {probe.routes.map(rt => (
+                      <span key={rt.path} style={{
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: '10px',
+                        padding: '2px 7px',
+                        borderRadius: '3px',
+                        background: 'var(--bg-surface-2)',
+                        border: `1px solid ${rt.ok ? 'var(--state-live)' : 'var(--state-danger)'}`,
+                        color: rt.ok ? 'var(--state-live)' : 'var(--state-danger)',
+                      }}>
+                        {rt.path} → {rt.status || 'ERR'} ({rt.latency_ms}ms)
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <button onClick={handleRunProbe} disabled={probing || project.runtime_status !== 'running'} className="btn-secondary" style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: '6px 12px' }}>
+                {probing ? 'Probing...' : '↻ Run Probe'}
               </button>
             </div>
           )}

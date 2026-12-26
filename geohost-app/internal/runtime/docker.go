@@ -29,9 +29,10 @@ type Config struct {
 }
 
 type Capabilities struct {
-	DockerAvailable bool   `json:"docker_available"`
-	GVisorAvailable bool   `json:"gvisor_available"`
-	ActiveRuntime   string `json:"active_runtime"`
+	DockerAvailable   bool   `json:"docker_available"`
+	GVisorAvailable   bool   `json:"gvisor_available"`
+	BuildKitAvailable bool   `json:"buildkit_available"`
+	ActiveRuntime     string `json:"active_runtime"`
 }
 
 type Manager struct {
@@ -75,6 +76,9 @@ func (m *Manager) RefreshCapabilities() {
 		return
 	}
 	m.caps.DockerAvailable = true
+	if exec.CommandContext(ctx, "docker", "buildx", "version").Run() == nil {
+		m.caps.BuildKitAvailable = true
+	}
 	var runtimes map[string]any
 	if json.Unmarshal(out, &runtimes) == nil {
 		if _, ok := runtimes["runsc"]; ok {
@@ -238,6 +242,12 @@ func DetectProject(sourceDir string) DetectedProject {
 // GenerateDockerfile synthesizes a minimal, non-root hardened Dockerfile for
 // supported runtimes when a repository doesn't provide one.
 func GenerateDockerfile(detected DetectedProject, port int, startCmd string) (string, error) {
+	return GenerateDockerfileWithBuildKit(detected, port, startCmd, false)
+}
+
+// GenerateDockerfileWithBuildKit synthesizes a hardened Dockerfile, optionally
+// adding BuildKit cache mounts for dramatically faster repeat dependency installs.
+func GenerateDockerfileWithBuildKit(detected DetectedProject, port int, startCmd string, useBuildKit bool) (string, error) {
 	if port <= 0 || port > 65535 {
 		port = detected.ContainerPort
 	}
@@ -253,12 +263,16 @@ func GenerateDockerfile(detected DetectedProject, port int, startCmd string) (st
 		if startCmd == "" {
 			startCmd = "npm start"
 		}
-		installStep := "RUN if [ -f package-lock.json ]; then npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund; else npm install --omit=dev --no-audit --no-fund; fi"
+		cacheMount := ""
+		if useBuildKit {
+			cacheMount = "--mount=type=cache,id=geohost-npm,target=/home/app/.npm,uid=10001,gid=10001 "
+		}
+		installStep := fmt.Sprintf("RUN %sif [ -f package-lock.json ]; then npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund; else npm install --omit=dev --no-audit --no-fund; fi", cacheMount)
 		buildStep := ""
 		extraEnv := ""
 		if detected.BuildCommand != "" {
 			// Include devDependencies during build (TypeScript, Tailwind, PostCSS, etc.)
-			installStep = "RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund || npm install --no-audit --no-fund; else npm install --no-audit --no-fund; fi"
+			installStep = fmt.Sprintf("RUN %sif [ -f package-lock.json ]; then npm ci --no-audit --no-fund || npm install --no-audit --no-fund; else npm install --no-audit --no-fund; fi", cacheMount)
 			buildStep = "RUN " + detected.BuildCommand + "\n"
 		}
 		if detected.Framework == "nextjs" {
@@ -282,10 +296,16 @@ CMD ["sh", "-c", %q]
 		if startCmd == "" {
 			startCmd = "python app.py"
 		}
+		pipCache := ""
+		pipFlag := "--no-cache-dir "
+		if useBuildKit {
+			pipCache = "--mount=type=cache,id=geohost-pip,target=/root/.cache/pip "
+			pipFlag = ""
+		}
 		return fmt.Sprintf(`FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN %spip install %s-r requirements.txt
 COPY . .
 RUN adduser --system --uid 10001 --no-create-home app && chown -R app /app
 USER 10001
@@ -293,15 +313,19 @@ ENV PORT=%d
 ENV PYTHONUNBUFFERED=1
 EXPOSE %d
 CMD ["sh", "-c", %q]
-`, port, port, startCmd), nil
+`, pipCache, pipFlag, port, port, startCmd), nil
 
 	case "go":
+		goCache := ""
+		if useBuildKit {
+			goCache = "--mount=type=cache,id=geohost-gomod,target=/go/pkg/mod "
+		}
 		return fmt.Sprintf(`FROM golang:1.22-alpine AS builder
 WORKDIR /src
 COPY go.mod go.sum* ./
-RUN go mod download
+RUN %sgo mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/server .
+RUN %sCGO_ENABLED=0 go build -ldflags="-s -w" -o /out/server .
 
 FROM alpine:3.20
 RUN adduser -S app -u 10001
@@ -310,7 +334,7 @@ USER 10001
 ENV PORT=%d
 EXPOSE %d
 CMD ["/server"]
-`, port, port), nil
+`, goCache, goCache, port, port), nil
 
 	default:
 		return "", fmt.Errorf("cannot auto-generate Dockerfile for framework %q; please include a Dockerfile", detected.Framework)
@@ -374,6 +398,9 @@ func (m *Manager) BuildImage(ctx context.Context, imageTag, sourceDir string, lo
 	defer cancel()
 
 	cmd := exec.CommandContext(bctx, "docker", "build", "--pull=false", "--tag", imageTag, "--", sourceDir)
+	if m.caps.BuildKitAvailable {
+		cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
+	}
 	return runStreaming(cmd, logFn)
 }
 

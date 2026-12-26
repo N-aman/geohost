@@ -278,6 +278,7 @@ func (d *DB) migrate() error {
 		{"parent_project_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"pr_number", "INTEGER NOT NULL DEFAULT 0"},
 		{"detected_env_vars", "TEXT NOT NULL DEFAULT '[]'"},
+		{"last_probe", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, col := range v4ProjectCols {
 		if err := d.ensureColumn("projects", col[0], col[1]); err != nil {

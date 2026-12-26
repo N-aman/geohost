@@ -690,6 +690,34 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 			}
 			WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "active_deployment_id": req.DeploymentID})
 
+		case "probe":
+			if r.Method != http.MethodGet && r.Method != http.MethodPost {
+				WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			if r.Method == http.MethodPost || r.URL.Query().Get("live") == "1" {
+				if project.ProjectType != "dynamic" || project.RuntimePort <= 0 {
+					WriteJSONError(w, http.StatusBadRequest, "live probe requires a running dynamic container")
+					return
+				}
+				pctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+				defer cancel()
+				rep := runtime.RunSyntheticProbe(pctx, project.RuntimePort)
+				if raw, err := json.Marshal(rep); err == nil {
+					_ = deps.DB.SaveProjectProbe(project.ID, string(raw))
+				}
+				WriteJSON(w, http.StatusOK, rep)
+				return
+			}
+			raw, _ := deps.DB.GetProjectProbe(project.ID)
+			if raw == "" {
+				WriteJSON(w, http.StatusOK, map[string]any{"checked_at": nil, "ok": false, "summary": "No probe run yet", "routes": []any{}})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(raw))
+
 		case "env":
 			handleProjectEnv(deps, w, r, uid, project, parts[2:])
 

@@ -8,6 +8,7 @@ export default function Admin() {
   const [tab, setTab] = useState('pending')
   const [projects, setProjects] = useState([])
   const [auditLogs, setAuditLogs] = useState([])
+  const [sysHealth, setSysHealth] = useState(null)
   const [selectedProject, setSelectedProject] = useState(null)
   const [fileList, setFileList] = useState([])
   const [loading, setLoading] = useState(false)
@@ -20,10 +21,34 @@ export default function Admin() {
   useEffect(() => {
     if (tab === 'audit') {
       loadAuditLogs()
+    } else if (tab === 'health') {
+      loadSystemHealth()
     } else {
       loadProjects(tab)
     }
   }, [tab])
+
+  const loadSystemHealth = () => {
+    setLoading(true)
+    setError('')
+    fetch('/admin/system-health', { credentials: 'include' })
+      .then(res => {
+        if (res.status === 401 || res.status === 403) {
+          navigate('/admin/login?expired=1')
+          throw new Error('Authentication required')
+        }
+        if (!res.ok) throw new Error('Failed to fetch system health')
+        return res.json()
+      })
+      .then(data => {
+        setSysHealth(data)
+        setLoading(false)
+      })
+      .catch(err => {
+        setError(err.message)
+        setLoading(false)
+      })
+  }
 
   const loadAuditLogs = () => {
     setLoading(true)
@@ -188,6 +213,7 @@ export default function Admin() {
     { key: 'suspended', label: 'SUSPENDED' },
     { key: 'rejected', label: 'REJECTED' },
     { key: 'audit', label: 'AUDIT LOG' },
+    { key: 'health', label: 'SYSTEM HEALTH' },
   ]
 
   return (
@@ -266,8 +292,80 @@ export default function Admin() {
         </div>
       </div>
 
-      {/* Audit Log View */}
-      {tab === 'audit' ? (
+      {/* System Health View */}
+      {tab === 'health' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>
+              LIVE INFRASTRUCTURE &amp; RUNTIME TELEMETRY
+            </span>
+            <button onClick={loadSystemHealth} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
+              ↻ Refresh
+            </button>
+          </div>
+          {loading || !sysHealth ? (
+            <div className="inst-panel" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-tertiary)' }}>
+              {error || 'Loading telemetry...'}
+            </div>
+          ) : (() => {
+            const fmtGB = (b) => `${((b || 0) / (1024 ** 3)).toFixed(2)} GB`
+            const fmtMB = (b) => `${((b || 0) / (1024 ** 2)).toFixed(1)} MB`
+            const pct = (u, t) => (t > 0 ? Math.min(100, Math.round((u / t) * 100)) : 0)
+            const memPct = pct(sysHealth.memory?.used_bytes, sysHealth.memory?.total_bytes)
+            const swapPct = pct(sysHealth.memory?.swap_used_bytes, sysHealth.memory?.swap_total_bytes)
+            const diskPct = pct(sysHealth.disk?.used_bytes, sysHealth.disk?.total_bytes)
+            const caps = sysHealth.docker?.capabilities || {}
+            return (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+                  {[
+                    { label: 'MEMORY (RAM)', val: `${memPct}%`, sub: `${fmtGB(sysHealth.memory?.used_bytes)} / ${fmtGB(sysHealth.memory?.total_bytes)}`, p: memPct },
+                    { label: 'SWAP', val: `${swapPct}%`, sub: `${fmtGB(sysHealth.memory?.swap_used_bytes)} / ${fmtGB(sysHealth.memory?.swap_total_bytes)}`, p: swapPct },
+                    { label: 'DISK (/)', val: `${diskPct}%`, sub: `${fmtGB(sysHealth.disk?.used_bytes)} / ${fmtGB(sysHealth.disk?.total_bytes)}`, p: diskPct },
+                    { label: 'LOAD AVG (1/5/15m)', val: sysHealth.load_avg || 'n/a', sub: `${sysHealth.go?.num_cpu || 1} vCPU · ${sysHealth.go?.goroutines || 0} goroutines`, p: null },
+                  ].map(card => (
+                    <div key={card.label} className="inst-panel">
+                      <div style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-tertiary)', fontWeight: 600 }}>{card.label}</div>
+                      <div style={{ fontFamily: 'var(--font-mono)', fontSize: '20px', fontWeight: 700, marginTop: '4px' }}>{card.val}</div>
+                      <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px' }}>{card.sub}</div>
+                      {card.p !== null && (
+                        <div style={{ height: '5px', background: 'var(--bg-surface-2)', borderRadius: '3px', overflow: 'hidden', marginTop: '8px' }}>
+                          <div style={{ width: `${card.p}%`, height: '100%', background: card.p > 85 ? 'var(--state-danger)' : card.p > 65 ? 'var(--accent-primary)' : 'var(--state-live)' }} />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px' }}>
+                  <div className="inst-panel">
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600, marginBottom: '10px' }}>SYSTEMD SERVICES</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                      {Object.entries(sysHealth.services || {}).map(([name, state]) => (
+                        <div key={name} className="inst-panel-inset" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                          <span>{name}</span>
+                          <span style={{ color: state === 'active' ? 'var(--state-live)' : 'var(--state-danger)', fontWeight: 700 }}>
+                            ● {state}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="inst-panel" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600, marginBottom: '4px' }}>RUNTIME, DOCKER &amp; BACKUPS</div>
+                    <div>Sandbox: <strong>{caps.active_runtime || 'none'}</strong> · gVisor: <strong>{caps.gvisor_available ? 'ON' : 'OFF'}</strong> · BuildKit: <strong>{caps.buildkit_available ? 'ON' : 'OFF'}</strong></div>
+                    <div>Containers running: <strong>{sysHealth.docker?.running_containers ?? 0}</strong> · Images: <strong>{sysHealth.docker?.image_count ?? 0}</strong></div>
+                    <div>SQLite DB: <strong>{fmtMB(sysHealth.database?.db_bytes)}</strong> · WAL: <strong>{fmtMB(sysHealth.database?.wal_bytes)}</strong></div>
+                    <div>Latest backup: <strong>{sysHealth.database?.latest_backup || 'none'}</strong>{sysHealth.database?.latest_backup_age_hrs >= 0 ? ` (${sysHealth.database.latest_backup_age_hrs.toFixed(1)}h ago)` : ''}</div>
+                    <div>Go: <strong>{sysHealth.go?.version}</strong> · Heap: <strong>{fmtMB(sysHealth.go?.heap_alloc)}</strong> · Uptime: <strong>{Math.floor((sysHealth.uptime_seconds || 0) / 60)}m</strong></div>
+                  </div>
+                </div>
+              </>
+            )
+          })()}
+        </div>
+      ) : tab === 'audit' ? (
         <div className="inst-table-container">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 14px', borderBottom: '1px solid var(--border-subtle)', background: 'var(--bg-surface-1)' }}>
             <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>
