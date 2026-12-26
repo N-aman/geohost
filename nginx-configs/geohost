@@ -30,7 +30,15 @@ server {
         auth_request_set $release_dir   $upstream_http_x_release_dir;
         auth_request_set $upstream_port $upstream_http_x_upstream_port;
 
-        # Route dynamic containerized apps directly to isolated loopback port
+        # Jump via try_files (precontent phase, AFTER auth_request in access phase)
+        # into @dispatch so `if ($project_type = "dynamic")` sees the resolved value
+        # and original $request_uri is never rewritten by `index` or `try_files`.
+        root /var/empty;
+        try_files /__geohost_dispatch__ @dispatch;
+    }
+
+    location @dispatch {
+        # Route dynamic containerized apps to the Go edge proxy on loopback
         error_page 418 = @dynamic_proxy;
         if ($project_type = "dynamic") {
             return 418;
@@ -38,8 +46,7 @@ server {
 
         # Static sites: zero Go process file I/O — served directly by Nginx at C speed
         root /srv/geohost/data/approved/$release_dir;
-        index index.html;
-        try_files $uri $uri/ /index.html =404;
+        try_files $uri $uri/index.html /index.html =404;
 
         add_header X-Frame-Options "SAMEORIGIN" always;
         add_header X-Content-Type-Options "nosniff" always;

@@ -27,14 +27,20 @@ server {
         auth_request_set $release_dir   $upstream_http_x_release_dir;
         auth_request_set $upstream_port $upstream_http_x_upstream_port;
 
+        # Jump via try_files (after auth_request) so `if ($project_type = "dynamic")`
+        # sees the resolved value and original $request_uri is preserved intact.
+        root /var/empty;
+        try_files /__geohost_dispatch__ @dispatch;
+    }
+
+    location @dispatch {
         error_page 418 = @dynamic_proxy;
         if ($project_type = "dynamic") {
             return 418;
         }
 
         root /srv/geohost/data/approved/$release_dir;
-        index index.html;
-        try_files $uri $uri/ /index.html =404;
+        try_files $uri $uri/index.html /index.html =404;
 
         add_header X-Frame-Options "SAMEORIGIN" always;
         add_header X-Content-Type-Options "nosniff" always;
