@@ -52,4 +52,37 @@ func TestDetectProjectAndGenerateDockerfile(t *testing.T) {
 	if det.Type != "dynamic" || !det.HasDockerfile {
 		t.Fatalf("unexpected dockerfile detection: %+v", det)
 	}
+
+	// 6. Next.js SSR dynamic app
+	nextDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(nextDir, "package.json"), []byte(`{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"^15.0.0","react":"^19.0.0"}}`), 0o644)
+	_ = os.WriteFile(filepath.Join(nextDir, "next.config.js"), []byte(`module.exports = { reactStrictMode: true };`), 0o644)
+	det = DetectProject(nextDir)
+	if det.Type != "dynamic" || det.Framework != "nextjs" || det.BuildCommand != "npm run build" || det.StartCommand != "npm run start" {
+		t.Fatalf("unexpected nextjs detection: %+v", det)
+	}
+	df, err = GenerateDockerfile(det, 3000, "")
+	if err != nil {
+		t.Fatalf("unexpected error generating nextjs Dockerfile: %v", err)
+	}
+	if strings.Contains(df, "2>/dev/null") {
+		t.Fatalf("generated Dockerfile must not swallow npm errors:\n%s", df)
+	}
+	for _, want := range []string{"npm ci --no-audit --no-fund", "NEXT_TELEMETRY_DISABLED=1", "HOSTNAME=0.0.0.0", "RUN npm run build", "USER 10001:10001"} {
+		if !strings.Contains(df, want) {
+			t.Fatalf("generated nextjs Dockerfile missing %q:\n%s", want, df)
+		}
+	}
+	if strings.Contains(df, "--omit=dev") {
+		t.Fatalf("nextjs build Dockerfile must include devDependencies:\n%s", df)
+	}
+
+	// 7. Next.js static export
+	nextExportDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(nextExportDir, "package.json"), []byte(`{"scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"^15.0.0"}}`), 0o644)
+	_ = os.WriteFile(filepath.Join(nextExportDir, "next.config.js"), []byte(`module.exports = { output: 'export' };`), 0o644)
+	det = DetectProject(nextExportDir)
+	if det.Type != "static" || det.Framework != "nextjs" || det.OutputDir != "out" {
+		t.Fatalf("unexpected nextjs static export detection: %+v", det)
+	}
 }

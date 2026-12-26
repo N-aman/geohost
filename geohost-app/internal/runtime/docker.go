@@ -252,12 +252,12 @@ func GenerateDockerfile(detected DetectedProject, port int, startCmd string) (st
 		if startCmd == "" {
 			startCmd = "npm start"
 		}
-		installStep := "RUN npm ci --omit=dev 2>/dev/null || npm install --omit=dev"
+		installStep := "RUN if [ -f package-lock.json ]; then npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund; else npm install --omit=dev --no-audit --no-fund; fi"
 		buildStep := ""
 		extraEnv := ""
 		if detected.BuildCommand != "" {
 			// Include devDependencies during build (TypeScript, Tailwind, PostCSS, etc.)
-			installStep = "RUN npm ci 2>/dev/null || npm install"
+			installStep = "RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund || npm install --no-audit --no-fund; else npm install --no-audit --no-fund; fi"
 			buildStep = "RUN " + detected.BuildCommand + "\n"
 		}
 		if detected.Framework == "nextjs" {
@@ -508,7 +508,7 @@ func (m *Manager) RunStaticBuild(ctx context.Context, sourceDir, installCmd, bui
 		return "", fmt.Errorf("docker is required to execute untrusted build commands safely")
 	}
 	if installCmd == "" {
-		installCmd = "npm ci 2>/dev/null || npm install"
+		installCmd = "if [ -f package-lock.json ]; then npm ci --no-audit --no-fund || npm install --no-audit --no-fund; else npm install --no-audit --no-fund; fi"
 	}
 	if buildCmd == "" {
 		buildCmd = "npm run build"
