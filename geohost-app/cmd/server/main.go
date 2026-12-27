@@ -70,6 +70,7 @@ func main() {
 	snapMgr := runtime.NewSnapshotManager(cfg.DataDir)
 	clusterReg := cluster.NewRegistry()
 	edgeProxy := edgeproxy.New(database, runtimeMgr, breakerMgr, tunnelHub, cfg.BaseDomain)
+	deployer.OnConfigApplied = edgeProxy.Routing.Set
 
 	// Background Scale-to-Zero idle container reaper + DNS-drift egress reconciler + Debug Shell TTL reaper
 	reaperCtx, cancelReaper := context.WithCancel(context.Background())
@@ -160,6 +161,7 @@ func main() {
 		EdgeCanary:  edgeProxy.Canary,
 		EdgeCapture: edgeProxy.Capture,
 		AutoBeacon:  edgeProxy.AutoBeacon,
+		EdgeRouting: edgeProxy.Routing,
 		DNSPin:      dnsPin,
 		Snapshots:   snapMgr,
 	}

@@ -36,8 +36,9 @@ type Manager struct {
 	Cache      *cache.LRUCache
 	BuildCache *cache.BuildCache
 	Scanner    *scanner.SafetyScanner
-	Runtime    *runtime.Manager
-	GitHub     *ghclient.Client
+	Runtime         *runtime.Manager
+	GitHub          *ghclient.Client
+	OnConfigApplied func(projectID int64, cfg *GeoHostConfig)
 
 	buildSem chan struct{}
 
@@ -247,6 +248,25 @@ func (m *Manager) flushLogs(deployID int64) {
 	if ok {
 		_ = m.DB.SetDeploymentLogs(deployID, text)
 	}
+}
+
+func (m *Manager) maybeApplyGeoHostConfig(project *db.ProjectDetail, deployID int64, sourceDir string) *GeoHostConfig {
+	p := filepath.Join(sourceDir, "geohost.toml")
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	parsed, perr := ParseGeoHostTOML(string(data))
+	if perr != nil {
+		m.emitLog(deployID, "WARN: geohost.toml ignored due to validation error: "+perr.Error())
+		return nil
+	}
+	if err := m.DB.SetProjectConfigTOML(project.ID, string(data)); err == nil && m.OnConfigApplied != nil {
+		m.OnConfigApplied(project.ID, parsed)
+	}
+	m.emitLog(deployID, fmt.Sprintf("Applied geohost.toml: %d redirect(s), %d header rule(s), %d cron(s)",
+		len(parsed.Redirects), len(parsed.Headers), len(parsed.Crons)))
+	return parsed
 }
 
 func (m *Manager) recordDetectedEnvVars(project *db.ProjectDetail, deployID int64, workDir string) {
@@ -732,6 +752,11 @@ func (m *Manager) deployDynamicWorkspace(
 		m.DB.RecordAuditLog(&project.ID, "deploy.dynamic_rejected", actorID, report.BlockReason)
 		m.flushLogs(deployID)
 		return fmt.Errorf("security policy violation: %s", report.BlockReason)
+	}
+
+	// 1b. Optional geohost.toml config-as-code auto-detection & live edge routing hot-reload
+	if ghCfg := m.maybeApplyGeoHostConfig(project, deployID, sourceDir); ghCfg != nil && project.ContainerPort <= 0 && ghCfg.Runtime.Port > 0 {
+		project.ContainerPort = ghCfg.Runtime.Port
 	}
 
 	containerPort := project.ContainerPort

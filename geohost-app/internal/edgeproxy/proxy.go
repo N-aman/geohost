@@ -29,6 +29,7 @@ import (
 
 	"geohost/internal/breaker"
 	"geohost/internal/db"
+	"geohost/internal/deploy"
 	"geohost/internal/runtime"
 )
 
@@ -44,6 +45,7 @@ type Proxy struct {
 	Capture    *CaptureStore
 	AutoBeacon *AutoBeaconStore
 	CrashLoop  *runtime.CrashLoopGuard
+	Routing    *RoutingStore
 
 	transport *http.Transport
 	wakeMu    sync.Mutex
@@ -90,6 +92,7 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 		Capture:    NewCaptureStore(),
 		AutoBeacon: NewAutoBeaconStore(),
 		CrashLoop:  runtime.NewCrashLoopGuard(),
+		Routing:    NewRoutingStore(),
 		transport:  newPooledTransport(),
 		waking:     make(map[int64]*wakeCall),
 		baseDom:    strings.ToLower(strings.TrimSpace(baseDomain)),
@@ -110,6 +113,14 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 	if ids, err := database.ListAutoBeaconProjects(); err == nil {
 		for _, id := range ids {
 			p.AutoBeacon.SetEnabled(id, true)
+		}
+	}
+	// Restore persisted geohost.toml redirect/header rules
+	if cfgs, err := database.ListProjectsWithConfigTOML(); err == nil {
+		for id, raw := range cfgs {
+			if parsed, perr := deploy.ParseGeoHostTOML(raw); perr == nil {
+				p.Routing.Set(id, parsed)
+			}
 		}
 	}
 	return p
@@ -215,6 +226,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			serveCircuitBreakerResponse(w, allow.StatusCode, project.Subdomain, allow.Reason, pol.Action)
+			return
+		}
+	}
+
+	// 3b. geohost.toml edge redirect rules (instant edge response, zero container hit)
+	if p.Routing != nil {
+		if dest, status, matched := p.Routing.MatchRedirect(projectID, r.URL.Path); matched {
+			w.Header().Set("X-GeoHost-Redirect", "rule")
+			ApplyResponseHardening(w.Header())
+			http.Redirect(w, r, dest, status)
+			if p.Metrics != nil {
+				p.Metrics.Record(projectID, r.URL.Path, status, 0, 0, false, false)
+			}
 			return
 		}
 	}
@@ -362,6 +386,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Avoid duplicating X-Request-Id since httputil copies resp.Header via Add onto w.Header().
 		resp.Header.Del("X-Request-Id")
 		ApplyResponseHardening(resp.Header)
+		if p.Routing != nil {
+			p.Routing.ApplyCustomHeaders(projectID, r.URL.Path, resp.Header)
+		}
 		if autoBeaconOn && resp.StatusCode == http.StatusOK && resp.Header.Get("Content-Encoding") == "" &&
 			strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
 			htmlBody, hErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024+1))

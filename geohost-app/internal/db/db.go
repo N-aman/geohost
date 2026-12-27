@@ -283,6 +283,7 @@ func (d *DB) migrate() error {
 		{"last_receipt", "TEXT NOT NULL DEFAULT ''"},
 		{"capture_enabled", "BOOLEAN NOT NULL DEFAULT 0"},
 		{"auto_beacon", "BOOLEAN NOT NULL DEFAULT 0"},
+		{"geohost_config", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, col := range v4ProjectCols {
 		if err := d.ensureColumn("projects", col[0], col[1]); err != nil {

@@ -738,3 +738,36 @@ func (d *DB) GetProjectNotifyWebhook(projectID int64) (string, error) {
 	}
 	return enc, nil
 }
+
+// --- geohost.toml Config-as-Code Persistence ---
+
+func (d *DB) SetProjectConfigTOML(projectID int64, raw string) error {
+	_, err := d.conn.Exec(
+		`UPDATE projects SET geohost_config = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		raw, projectID,
+	)
+	return err
+}
+
+func (d *DB) GetProjectConfigTOML(projectID int64) string {
+	var raw string
+	_ = d.conn.QueryRow(`SELECT COALESCE(geohost_config, '') FROM projects WHERE id = ?`, projectID).Scan(&raw)
+	return raw
+}
+
+func (d *DB) ListProjectsWithConfigTOML() (map[int64]string, error) {
+	rows, err := d.conn.Query(`SELECT id, geohost_config FROM projects WHERE COALESCE(geohost_config, '') != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]string)
+	for rows.Next() {
+		var id int64
+		var raw string
+		if rows.Scan(&id, &raw) == nil && raw != "" {
+			out[id] = raw
+		}
+	}
+	return out, nil
+}
