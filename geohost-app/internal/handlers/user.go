@@ -122,6 +122,8 @@ func AnalyticsHandler(database *db.DB) http.HandlerFunc {
 		rangeParam := r.URL.Query().Get("range")
 		days := 30
 		switch rangeParam {
+		case "1d", "24h":
+			days = 1
 		case "7d":
 			days = 7
 		case "30d":

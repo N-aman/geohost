@@ -66,6 +66,8 @@ func (c *Collector) Track(in EventInput) {
 	now := time.Now()
 	visitorHash := c.hashVisitor(in.IP, in.UserAgent, in.ProjectID, now)
 	device := classifyDevice(in.UserAgent)
+	browser := classifyBrowser(in.UserAgent)
+	osName := classifyOS(in.UserAgent)
 	cleanPath := cleanPath(in.Path)
 	cleanRef := cleanReferrer(in.Referrer)
 	country := in.Country
@@ -80,6 +82,8 @@ func (c *Collector) Track(in EventInput) {
 		Referrer:    cleanRef,
 		Country:     country,
 		Device:      device,
+		Browser:     browser,
+		OS:          osName,
 		CreatedAt:   now,
 	}
 
@@ -158,6 +162,46 @@ func classifyDevice(ua string) string {
 		return "mobile"
 	}
 	return "desktop"
+}
+
+func classifyBrowser(ua string) string {
+	low := strings.ToLower(ua)
+	switch {
+	case strings.Contains(low, "edg/") || strings.Contains(low, "edge/"):
+		return "Edge"
+	case strings.Contains(low, "opr/") || strings.Contains(low, "opera"):
+		return "Opera"
+	case strings.Contains(low, "firefox/") || strings.Contains(low, "fxios"):
+		return "Firefox"
+	case strings.Contains(low, "chrome/") || strings.Contains(low, "crios"):
+		return "Chrome"
+	case strings.Contains(low, "safari/") && !strings.Contains(low, "chrome"):
+		return "Safari"
+	case strings.Contains(low, "curl/") || strings.Contains(low, "wget/") || strings.Contains(low, "python"):
+		return "CLI / API"
+	default:
+		return "Other"
+	}
+}
+
+func classifyOS(ua string) string {
+	low := strings.ToLower(ua)
+	switch {
+	case strings.Contains(low, "iphone") || strings.Contains(low, "ipad") || strings.Contains(low, "ipod"):
+		return "iOS"
+	case strings.Contains(low, "android"):
+		return "Android"
+	case strings.Contains(low, "windows"):
+		return "Windows"
+	case strings.Contains(low, "mac os x") || strings.Contains(low, "macintosh"):
+		return "macOS"
+	case strings.Contains(low, "cros"):
+		return "ChromeOS"
+	case strings.Contains(low, "linux"):
+		return "Linux"
+	default:
+		return "Other"
+	}
 }
 
 func cleanPath(p string) string {

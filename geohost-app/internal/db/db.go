@@ -297,6 +297,12 @@ func (d *DB) migrate() error {
 	if err := d.ensureColumn("custom_domains", "ssl_expires_at", "TIMESTAMP"); err != nil {
 		return err
 	}
+	if err := d.ensureColumn("pageviews", "browser", "TEXT NOT NULL DEFAULT 'Unknown'"); err != nil {
+		return err
+	}
+	if err := d.ensureColumn("pageviews", "os", "TEXT NOT NULL DEFAULT 'Unknown'"); err != nil {
+		return err
+	}
 
 	v4Tables := `
 	CREATE TABLE IF NOT EXISTS project_services (

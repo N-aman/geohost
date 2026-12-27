@@ -1,0 +1,37 @@
+package handlers
+
+import (
+	"log"
+	"net/http"
+
+	"geohost/internal/db"
+)
+
+// AdminAnalyticsHandler serves GET /admin/analytics?range=7d|30d|90d with
+// platform-wide traffic, user growth, deployment health, top projects, and security stats.
+func AdminAnalyticsHandler(database *db.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		days := 30
+		switch r.URL.Query().Get("range") {
+		case "1d", "24h":
+			days = 1
+		case "7d":
+			days = 7
+		case "30d":
+			days = 30
+		case "90d":
+			days = 90
+		}
+		res, err := database.GetPlatformAnalytics(days)
+		if err != nil {
+			log.Printf("admin analytics error: %v", err)
+			WriteJSONError(w, http.StatusInternalServerError, "failed computing platform analytics")
+			return
+		}
+		WriteJSON(w, http.StatusOK, res)
+	}
+}

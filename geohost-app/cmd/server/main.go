@@ -210,6 +210,7 @@ func main() {
 	mux.HandleFunc("/admin/projects", handlers.RequireAdmin(database, handlers.ListProjectsHandler(adminDeps)))
 	mux.HandleFunc("/admin/audit-logs", handlers.RequireAdmin(database, handlers.ListAuditLogsHandler(adminDeps)))
 	mux.HandleFunc("/admin/system-health", handlers.RequireAdmin(database, handlers.SystemHealthHandler(adminDeps)))
+	mux.HandleFunc("/admin/analytics", handlers.RequireAdmin(database, handlers.AdminAnalyticsHandler(database)))
 	mux.HandleFunc("/admin/cluster", handlers.RequireAdmin(database, handlers.AdminClusterHandler(clusterReg, runtimeMgr, cfg.DataDir)))
 	mux.HandleFunc("/admin/docker-prune", handlers.RequireAdmin(database, handlers.DockerPruneHandler(adminDeps)))
 	mux.HandleFunc("/admin/dynamic-inspect", handlers.RequireAdmin(database, handlers.DynamicInspectHandler(adminDeps)))

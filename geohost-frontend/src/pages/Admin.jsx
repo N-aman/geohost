@@ -1,8 +1,16 @@
 import React, { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 import StatusBadge from '../components/StatusBadge'
 import ConfirmModal from '../components/ConfirmModal'
 import Toast from '../components/Toast'
+import {
+  GrowthPill,
+  TimeSeriesChart,
+  HourlyBarChart,
+  StackedDeployChart,
+  DonutChart,
+  HorizontalBreakdown,
+} from '../components/AnalyticsCharts'
 
 export default function Admin() {
   const [tab, setTab] = useState('pending')
@@ -10,6 +18,8 @@ export default function Admin() {
   const [auditLogs, setAuditLogs] = useState([])
   const [sysHealth, setSysHealth] = useState(null)
   const [clusterInfo, setClusterInfo] = useState(null)
+  const [platStats, setPlatStats] = useState(null)
+  const [statsRange, setStatsRange] = useState('30d')
   const [dynInspect, setDynInspect] = useState(null)
   const [dynLoading, setDynLoading] = useState(false)
   const [selectedProject, setSelectedProject] = useState(null)
@@ -26,10 +36,34 @@ export default function Admin() {
       loadAuditLogs()
     } else if (tab === 'health') {
       loadSystemHealth()
+    } else if (tab === 'analytics') {
+      loadPlatformAnalytics(statsRange)
     } else {
       loadProjects(tab)
     }
-  }, [tab])
+  }, [tab, statsRange])
+
+  const loadPlatformAnalytics = (rangeVal = statsRange) => {
+    setLoading(true)
+    setError('')
+    fetch(`/admin/analytics?range=${rangeVal}`, { credentials: 'include' })
+      .then(res => {
+        if (res.status === 401 || res.status === 403) {
+          navigate('/admin/login?expired=1')
+          throw new Error('Authentication required')
+        }
+        if (!res.ok) throw new Error('Failed to load platform analytics')
+        return res.json()
+      })
+      .then(d => {
+        setPlatStats(d)
+        setLoading(false)
+      })
+      .catch(err => {
+        setError(err.message)
+        setLoading(false)
+      })
+  }
 
   const loadSystemHealth = () => {
     setLoading(true)
@@ -239,6 +273,7 @@ export default function Admin() {
     { key: 'suspended', label: 'SUSPENDED' },
     { key: 'rejected', label: 'REJECTED' },
     { key: 'audit', label: 'AUDIT LOG' },
+    { key: 'analytics', label: 'PLATFORM ANALYTICS' },
     { key: 'health', label: 'SYSTEM HEALTH' },
   ]
 
@@ -318,8 +353,169 @@ export default function Admin() {
         </div>
       </div>
 
-      {/* System Health View */}
-      {tab === 'health' ? (
+      {/* Platform Analytics View */}
+      {tab === 'analytics' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>
+              GEOHOST PLATFORM-WIDE ANALYTICS ({statsRange.toUpperCase()})
+            </span>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              {[{ id: '1d', label: '24H' }, { id: '7d', label: '7D' }, { id: '30d', label: '30D' }, { id: '90d', label: '90D' }].map(r => (
+                <button
+                  key={r.id}
+                  onClick={() => setStatsRange(r.id)}
+                  style={{
+                    background: statsRange === r.id ? 'var(--bg-surface-2)' : 'var(--bg-surface-0)',
+                    color: statsRange === r.id ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                    border: '1px solid',
+                    borderColor: statsRange === r.id ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                    borderRadius: 'var(--radius-sm)',
+                    padding: '4px 10px',
+                    fontSize: '11px',
+                    fontFamily: 'var(--font-mono)',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {r.label}
+                </button>
+              ))}
+              <button
+                onClick={() => {
+                  if (!platStats) return
+                  const rows = [['date', 'pageviews', 'unique_visitors']]
+                  for (const d of platStats.by_day || []) rows.push([d.date, d.pageviews, d.unique_visitors])
+                  const blob = new Blob([rows.map(r => r.join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' })
+                  const url = URL.createObjectURL(blob)
+                  const a = document.createElement('a')
+                  a.href = url
+                  a.download = `geohost-platform-analytics-${statsRange}.csv`
+                  a.click()
+                  URL.revokeObjectURL(url)
+                }}
+                disabled={!platStats}
+                className="btn-secondary"
+                style={{ padding: '4px 10px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}
+              >
+                ↓ CSV
+              </button>
+              <button onClick={() => loadPlatformAnalytics(statsRange)} className="btn-secondary" style={{ padding: '4px 10px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>↻ Refresh</button>
+            </div>
+          </div>
+
+          {loading && !platStats ? (
+            <div className="inst-panel" style={{ padding: '32px', textAlign: 'center', fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-tertiary)' }}>Aggregating platform metrics...</div>
+          ) : platStats && (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px' }}>
+                <div className="inst-panel" style={{ padding: '14px' }}>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>PLATFORM PAGEVIEWS</div>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>
+                    {platStats.total_pageviews}<GrowthPill pct={platStats.views_growth_pct} />
+                  </div>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>prev: {platStats.prev_pageviews} · avg {platStats.avg_daily_views}/day</div>
+                </div>
+                <div className="inst-panel" style={{ padding: '14px' }}>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>UNIQUE VISITORS</div>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '22px', fontWeight: 700, color: 'var(--state-live)', marginTop: '4px' }}>
+                    {platStats.unique_visitors}<GrowthPill pct={platStats.visitors_growth_pct} />
+                  </div>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>{platStats.pages_per_visitor} pages/visitor</div>
+                </div>
+                <div className="inst-panel" style={{ padding: '14px' }}>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>USERS</div>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{platStats.total_users}</div>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--state-live)' }}>+{platStats.new_users_period} new in period</div>
+                </div>
+                <div className="inst-panel" style={{ padding: '14px' }}>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>PROJECTS &amp; SECURITY</div>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{platStats.total_projects}</div>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--accent-primary)' }}>avg scan score: {platStats.avg_scan_score}/100</div>
+                </div>
+                <div className="inst-panel" style={{ padding: '14px' }}>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>DEPLOY SUCCESS RATE</div>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '22px', fontWeight: 700, color: platStats.success_rate_pct >= 80 ? 'var(--state-live)' : 'var(--accent-primary)', marginTop: '4px' }}>{platStats.success_rate_pct}%</div>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>{platStats.succeeded_deploys}/{platStats.total_deployments} OK · avg {Math.round((platStats.avg_build_ms || 0) / 1000)}s</div>
+                </div>
+                <div className="inst-panel" style={{ padding: '14px' }}>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>PEAK TRAFFIC</div>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '16px', fontWeight: 700, color: 'var(--accent-primary)', marginTop: '6px' }}>{platStats.peak_day || '—'}</div>
+                  <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>{platStats.peak_day_views} views · peak {String(platStats.peak_hour ?? 0).padStart(2, '0')}:00 UTC</div>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '16px' }}>
+                <div className="inst-panel">
+                  <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', fontWeight: 600, marginBottom: '10px' }}>PLATFORM TRAFFIC TREND</div>
+                  <TimeSeriesChart data={platStats.by_day || []} />
+                </div>
+                <div className="inst-panel">
+                  <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', fontWeight: 600, marginBottom: '10px' }}>DAILY DEPLOYMENTS (OK vs FAILED)</div>
+                  <StackedDeployChart data={platStats.deploys_by_day || []} />
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
+                <div className="inst-panel">
+                  <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', fontWeight: 600, marginBottom: '10px' }}>PROJECTS BY STATUS</div>
+                  <DonutChart items={platStats.projects_by_status || []} />
+                </div>
+                <div className="inst-panel">
+                  <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', fontWeight: 600, marginBottom: '10px' }}>PROJECTS BY RUNTIME</div>
+                  <DonutChart items={platStats.projects_by_type || []} />
+                </div>
+                <div className="inst-panel">
+                  <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', fontWeight: 600, marginBottom: '10px' }}>GLOBAL DEVICES</div>
+                  <DonutChart items={platStats.by_device || []} />
+                </div>
+              </div>
+
+              <div className="inst-panel">
+                <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', fontWeight: 600, marginBottom: '6px' }}>HOURLY PLATFORM TRAFFIC (00–23 UTC)</div>
+                <HourlyBarChart data={platStats.by_hour || []} peakHour={platStats.peak_hour ?? 0} />
+              </div>
+
+              <div className="inst-table-container">
+                <div style={{ padding: '12px 14px', borderBottom: '1px solid var(--border-subtle)', fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                  TOP PROJECTS LEADERBOARD ({platStats.top_projects?.length || 0})
+                </div>
+                <table className="inst-table">
+                  <thead>
+                    <tr><th>Subdomain</th><th>Type</th><th>Status</th><th>Score</th><th>Pageviews</th><th>Unique Visitors</th><th>Links</th></tr>
+                  </thead>
+                  <tbody>
+                    {(platStats.top_projects || []).length === 0 ? (
+                      <tr><td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-tertiary)', padding: '20px', fontFamily: 'var(--font-mono)' }}>No projects found.</td></tr>
+                    ) : (platStats.top_projects || []).map(p => (
+                      <tr key={p.project_id}>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{p.subdomain}</td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', textTransform: 'uppercase' }}>{p.project_type}</td>
+                        <td><StatusBadge status={p.status} /></td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>{p.scan_score}/100</td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--accent-primary)', fontWeight: 700 }}>{p.pageviews}</td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--state-live)' }}>{p.unique_visitors}</td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                          <Link to={`/analytics?project_id=${p.project_id}`} style={{ color: 'var(--accent-primary)', marginRight: '10px' }}>Analytics →</Link>
+                          <a href={`https://${p.subdomain}.geohost.site/`} target="_blank" rel="noreferrer" style={{ color: 'var(--text-secondary)' }}>Live ↗</a>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
+                <HorizontalBreakdown title="Global Countries" items={platStats.by_country || []} />
+                <HorizontalBreakdown title="Global Referrers" items={platStats.by_referrer || []} />
+                <HorizontalBreakdown title="Browsers" items={platStats.by_browser || []} mono={false} />
+                <HorizontalBreakdown title="Operating Systems" items={platStats.by_os || []} mono={false} />
+                <HorizontalBreakdown title="Top Security & Audit Events" items={platStats.top_audit_actions || []} />
+              </div>
+            </>
+          )}
+        </div>
+      ) : tab === 'health' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
             <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>
