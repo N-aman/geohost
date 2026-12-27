@@ -908,6 +908,13 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 		case "services":
 			ServicesHandler(V4Deps{API: deps, Breaker: deps.Breaker, Tunnels: deps.Tunnels}, w, r, uid, project, parts[2:])
 
+		case "db-branches":
+			branchParam := ""
+			if len(parts) > 2 {
+				branchParam = parts[2]
+			}
+			handleProjectDBBranches(deps, w, r, uid, project, branchParam)
+
 		default:
 			WriteJSONError(w, http.StatusNotFound, "unknown project endpoint")
 		}

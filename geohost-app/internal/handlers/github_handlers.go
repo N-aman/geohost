@@ -18,6 +18,7 @@ import (
 	"geohost/internal/db"
 	"geohost/internal/deploy"
 	ghclient "geohost/internal/github"
+	"geohost/internal/runtime"
 )
 
 const githubStateCookie = "geohost_gh_state"
@@ -454,6 +455,15 @@ func (deps GitHubDeps) handlePullRequestEvent(w http.ResponseWriter, r *http.Req
 					cancel()
 				}
 				_ = deps.DB.DeleteProjectForce(existing.ID)
+				// Neon-style cleanup: automatically drop ephemeral PR database branch on close
+				if pgSvc, err := deps.DB.GetProjectService(parent.ID, "postgres"); err == nil && pgSvc != nil && pgSvc.ContainerID != "" {
+					branchName := fmt.Sprintf("pr_%d", prNum)
+					dctx, dcancel := context.WithTimeout(context.Background(), 20*time.Second)
+					if err := deps.Deployer.Runtime.DropPostgresBranch(dctx, pgSvc.ContainerID, pgSvc.DBName, branchName); err == nil {
+						deps.DB.RecordAuditLog(&parent.ID, "db_branch.destroyed", nil, "pr="+branchName)
+					}
+					dcancel()
+				}
 				deps.DB.RecordAuditLog(&parent.ID, "preview.destroyed", nil, fmt.Sprintf("pr=%d subdomain=%s", prNum, existing.Subdomain))
 			}
 			continue
@@ -495,18 +505,47 @@ func (deps GitHubDeps) handlePullRequestEvent(w http.ResponseWriter, r *http.Req
 						token, _ = deps.Box.Decrypt(enc)
 					}
 				}
+				// Neon-style ephemeral DB branching: clone parent Postgres DB for this PR preview (zero downtime)
+				dbBranchLabel := ""
+				if pgSvc, err := deps.DB.GetProjectService(parent.ID, "postgres"); err == nil && pgSvc != nil && pgSvc.ContainerID != "" {
+					branchName := fmt.Sprintf("pr_%d", prNum)
+					bctx, bcancel := context.WithTimeout(context.Background(), 45*time.Second)
+					if cloneMS, cErr := deps.Deployer.Runtime.ClonePostgresBranch(bctx, pgSvc.ContainerID, pgSvc.DBName, branchName); cErr == nil {
+						if parentEnvs, eErr := deps.DB.GetAllEnvVarsEncrypted(parent.ID); eErr == nil {
+							for _, ev := range parentEnvs {
+								if ev.Key == "DATABASE_URL" {
+									if parentURL, dErr := deps.Box.Decrypt(ev.ValueEnc); dErr == nil && parentURL != "" {
+										if branchURL, rErr := runtime.RewriteDatabaseURL(parentURL, branchName); rErr == nil {
+											if encURL, encErr := deps.Box.Encrypt(branchURL); encErr == nil {
+												_ = deps.DB.UpsertEnvVar(previewProj.ID, "DATABASE_URL", encURL, true)
+											}
+										}
+									}
+									break
+								}
+							}
+						}
+						dbBranchLabel = fmt.Sprintf("`%s` (cloned in %dms)", branchName, cloneMS)
+						deps.DB.RecordAuditLog(&parent.ID, "db_branch.pr_created", nil, fmt.Sprintf("pr=%d branch=%s ms=%d", prNum, branchName, cloneMS))
+					}
+					bcancel()
+				}
 				deps.Deployer.DeployFromGitAsync(previewProj, depID, parent.OwnerID, token, prPayload.PullRequest.Head.SHA, prPayload.PullRequest.Head.Ref)
 				if token != "" && deps.GitHub != nil {
-					go func(tok, repo string, pr int, sub, sha string, dID int64) {
+					go func(tok, repo string, pr int, sub, sha string, dID int64, dbLabel string) {
 						cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 						defer cancel()
 						shortSHA := sha
 						if len(shortSHA) > 7 {
 							shortSHA = shortSHA[:7]
 						}
-						comment := fmt.Sprintf("### 🚀 GeoHost PR Preview\n\n| Field | Value |\n|-------|-------|\n| **Preview URL** | https://%s.%s |\n| **Commit** | `%s` |\n| **Deployment** | `#%d` (building in isolated sandbox) |\n", sub, deps.Cfg.BaseDomain, shortSHA, dID)
+						dbRow := ""
+						if dbLabel != "" {
+							dbRow = fmt.Sprintf("| **DB Branch** | %s |\n", dbLabel)
+						}
+						comment := fmt.Sprintf("### 🚀 GeoHost PR Preview\n\n| Field | Value |\n|-------|-------|\n| **Preview URL** | https://%s.%s |\n| **Commit** | `%s` |\n%s| **Deployment** | `#%d` (building in isolated sandbox) |\n", sub, deps.Cfg.BaseDomain, shortSHA, dbRow, dID)
 						_ = deps.GitHub.UpsertPRComment(cctx, tok, repo, pr, "<!-- geohost-preview-bot -->", comment)
-					}(token, parent.RepoFullName, prNum, previewSub, prPayload.PullRequest.Head.SHA, depID)
+					}(token, parent.RepoFullName, prNum, previewSub, prPayload.PullRequest.Head.SHA, depID, dbBranchLabel)
 				}
 			}
 		}

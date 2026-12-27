@@ -35,6 +35,9 @@ export default function ProjectDetail() {
   const [replayPath, setReplayPath] = useState('')
   const [replayResult, setReplayResult] = useState(null)
   const [replaying, setReplaying] = useState(false)
+  const [dbBranches, setDbBranches] = useState([])
+  const [newBranchName, setNewBranchName] = useState('')
+  const [branchBusy, setBranchBusy] = useState(false)
   const [rotateDraft, setRotateDraft] = useState({})
   const [rotating, setRotating] = useState(false)
   const [domains, setDomains] = useState([])
@@ -159,6 +162,10 @@ export default function ProjectDetail() {
           setCaptures(d.captures || [])
           setCapMeta({ tunnel_online: Boolean(d.tunnel_online), canary_active: Boolean(d.canary_active) })
         })
+        .catch(() => {})
+      fetch(`/api/v1/projects/${id}/db-branches`, { credentials: 'include' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => d && setDbBranches(d.branches || []))
         .catch(() => {})
     } catch (err) {
       setToast({ type: 'error', message: err.message })
@@ -1028,6 +1035,64 @@ export default function ProjectDetail() {
                     <button onClick={() => handleRestoreBackup(b.id, b.file_path)} className="btn-secondary" style={{ fontSize: '10px', padding: '3px 8px' }}>Restore DB</button>
                   </div>
                 ))}
+              </div>
+            )}
+            {services.some(s => s.service_type === 'postgres') && (
+              <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--border-subtle)' }}>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600, marginBottom: '6px' }}>
+                  NEON-STYLE DATABASE BRANCHES (AUTO-CLONED PER PR PREVIEW, ZERO DOWNTIME)
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault()
+                    if (!newBranchName.trim()) return
+                    setBranchBusy(true)
+                    try {
+                      const res = await fetch(`/api/v1/projects/${project.id}/db-branches`, {
+                        method: 'POST', credentials: 'include',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name: newBranchName.trim() }),
+                      })
+                      const d = await res.json().catch(() => ({}))
+                      if (!res.ok) setToast({ type: 'error', message: d.error || 'Branch clone failed' })
+                      else {
+                        setToast({ type: 'success', message: `Cloned ${d.branch} from ${d.from} in ${d.clone_ms}ms.` })
+                        setNewBranchName('')
+                        const lr = await fetch(`/api/v1/projects/${project.id}/db-branches`, { credentials: 'include' })
+                        if (lr.ok) setDbBranches((await lr.json()).branches || [])
+                      }
+                    } finally {
+                      setBranchBusy(false)
+                    }
+                  }}
+                  style={{ display: 'flex', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}
+                >
+                  <input className="form-input" placeholder="feat_auth or pr_42" value={newBranchName} onChange={e => setNewBranchName(e.target.value)} style={{ flex: 1, minWidth: '180px', fontFamily: 'var(--font-mono)' }} />
+                  <button type="submit" disabled={branchBusy || !newBranchName.trim()} className="btn-primary">{branchBusy ? 'Cloning...' : '+ Clone DB Branch'}</button>
+                </form>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {dbBranches.map(b => (
+                    <div key={b.name} className="inst-panel-inset" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                      <span>
+                        <code>{b.name}</code> ({(b.size_bytes / 1024).toFixed(1)} KB)
+                        {b.is_primary && <span style={{ color: 'var(--state-live)', marginLeft: '6px' }}>● PRIMARY</span>}
+                      </span>
+                      {!b.is_primary && (
+                        <button
+                          type="button"
+                          className="btn-danger"
+                          style={{ fontSize: '10px', padding: '2px 8px' }}
+                          onClick={async () => {
+                            const res = await fetch(`/api/v1/projects/${project.id}/db-branches/${encodeURIComponent(b.name)}`, { method: 'DELETE', credentials: 'include' })
+                            if (res.ok) setDbBranches(prev => prev.filter(x => x.name !== b.name))
+                          }}
+                        >
+                          Drop Branch
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
