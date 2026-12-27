@@ -75,6 +75,18 @@ func setupMegaHandlersEnv(t *testing.T, withDocker bool) (APIv1Deps, AdminDeps, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
+	t.Cleanup(func() {
+		// Drain background DeployFromGitAsync / DeployDynamicAsync goroutines before DB close and TempDir cleanup.
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			var active int
+			if err := database.Conn().QueryRow(`SELECT COUNT(*) FROM deployments WHERE status IN ('queued','building')`).Scan(&active); err != nil || active == 0 {
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		time.Sleep(80 * time.Millisecond)
+	})
 
 	box, _ := gecrypto.NewSecretBox([]byte(strings.Repeat("x", 32)))
 	cfg := &config.Config{
