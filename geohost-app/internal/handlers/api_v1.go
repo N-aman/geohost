@@ -1284,6 +1284,7 @@ func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, ui
 			Key      string            `json:"key"`
 			Value    string            `json:"value"`
 			IsSecret *bool             `json:"is_secret"`
+			Scope    string            `json:"scope"`
 			Bulk     string            `json:"bulk"`
 			Values   map[string]string `json:"values"`
 		}
@@ -1362,12 +1363,13 @@ func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, ui
 			WriteJSONError(w, http.StatusInternalServerError, "encryption failed")
 			return
 		}
-		if err := deps.DB.UpsertEnvVar(p.ID, key, enc, isSecret); err != nil {
+		normScope := db.NormalizeEnvScope(req.Scope)
+		if err := deps.DB.UpsertEnvVarScoped(p.ID, key, enc, isSecret, normScope); err != nil {
 			WriteJSONError(w, http.StatusInternalServerError, "failed saving env var")
 			return
 		}
-		deps.DB.RecordAuditLog(&p.ID, "env.updated", &uid, "key="+key)
-		WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "key": key})
+		deps.DB.RecordAuditLog(&p.ID, "env.updated", &uid, "key="+key+" scope="+normScope)
+		WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "key": key, "scope": normScope})
 
 	case http.MethodDelete:
 		key := r.URL.Query().Get("key")

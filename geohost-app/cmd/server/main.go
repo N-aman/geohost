@@ -248,6 +248,7 @@ func main() {
 	mux.HandleFunc("/api/v1/tunnel/close", handlers.RequireAPIAuth(database, "deploy", handlers.TunnelCloseHandler(v4Deps)))
 	mux.HandleFunc("/api/v1/tunnel/list", handlers.RequireAPIAuth(database, "read", handlers.TunnelListHandler(v4Deps)))
 	mux.HandleFunc("/api/v1/capabilities", handlers.CapabilitiesHandler(apiDeps))
+	mux.HandleFunc("/api/v1/status", handlers.PublicPlatformStatusHandler(database, runtimeMgr))
 	mux.HandleFunc("/api/v1/badge/", handlers.PublicBadgeHandler(database))
 	mux.HandleFunc("/api/v1/receipt/", handlers.PublicReceiptHandler(database))
 	mux.HandleFunc("/beacon.js", handlers.BeaconScriptHandler())

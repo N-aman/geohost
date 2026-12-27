@@ -289,6 +289,9 @@ func (d *DB) migrate() error {
 			return err
 		}
 	}
+	if err := d.ensureColumn("project_env_vars", "scope", "TEXT NOT NULL DEFAULT 'both'"); err != nil {
+		return err
+	}
 	if err := d.ensureColumn("deployments", "build_manifest", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}

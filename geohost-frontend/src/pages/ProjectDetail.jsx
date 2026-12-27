@@ -86,6 +86,7 @@ export default function ProjectDetail() {
   // Forms
   const [newEnvKey, setNewEnvKey] = useState('')
   const [newEnvVal, setNewEnvVal] = useState('')
+  const [newEnvScope, setNewEnvScope] = useState('both')
   const [bulkEnv, setBulkEnv] = useState('')
   const [newDomain, setNewDomain] = useState('')
   const [webhookInfo, setWebhookInfo] = useState(null)
@@ -392,7 +393,11 @@ export default function ProjectDetail() {
   }
 
   const handleRemoveService = async (serviceType) => {
-    await fetch(`/api/v1/projects/${id}/services/${serviceType}`, { method: 'DELETE', credentials: 'include' })
+    const res = await fetch(`/api/v1/projects/${id}/services/${serviceType}`, { method: 'DELETE', credentials: 'include' })
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}))
+      return setToast({ type: 'error', message: d.error || `Failed removing ${serviceType}` })
+    }
     setToast({ type: 'success', message: `Removed ${serviceType} sidecar.` })
     loadAll()
   }
@@ -411,7 +416,7 @@ export default function ProjectDetail() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ key: newEnvKey, value: newEnvVal, is_secret: true }),
+      body: JSON.stringify({ key: newEnvKey, value: newEnvVal, is_secret: true, scope: newEnvScope }),
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) return setToast({ type: 'error', message: data.error || 'Failed saving env var' })
@@ -1370,18 +1375,24 @@ export default function ProjectDetail() {
             <p style={{ margin: '0 0 14px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
               Encrypted at rest using AES-256-GCM. Values are write-only, injected into container memory, and automatically redacted from build/runtime logs.
             </p>
-            <form onSubmit={handleAddEnv} style={{ display: 'grid', gridTemplateColumns: '1fr 1.5fr auto', gap: '8px', marginBottom: '16px' }}>
+            <form onSubmit={handleAddEnv} style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr 0.7fr auto', gap: '8px', marginBottom: '16px' }}>
               <input className="form-input" placeholder="DATABASE_URL" value={newEnvKey} onChange={e => setNewEnvKey(e.target.value.toUpperCase())} style={{ fontFamily: 'var(--font-mono)' }} required />
               <input className="form-input" type="password" placeholder="secret value" value={newEnvVal} onChange={e => setNewEnvVal(e.target.value)} style={{ fontFamily: 'var(--font-mono)' }} required />
+              <select className="form-input" value={newEnvScope} onChange={e => setNewEnvScope(e.target.value)} title="Injection scope">
+                <option value="both">both</option>
+                <option value="runtime">runtime</option>
+                <option value="build">build</option>
+              </select>
               <button type="submit" className="btn-primary">Save</button>
             </form>
             <div className="inst-table-container">
               <table className="inst-table">
-                <thead><tr><th>Key</th><th>Value</th><th>Updated</th><th style={{ textAlign: 'right' }}>Action</th></tr></thead>
+                <thead><tr><th>Key</th><th>Scope</th><th>Value</th><th>Updated</th><th style={{ textAlign: 'right' }}>Action</th></tr></thead>
                 <tbody>
-                  {envVars.length === 0 ? <tr><td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>No environment variables configured.</td></tr> : envVars.map(v => (
+                  {envVars.length === 0 ? <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>No environment variables configured.</td></tr> : envVars.map(v => (
                     <tr key={v.id}>
                       <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{v.key}</td>
+                      <td><span className="badge" style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', background: 'var(--bg-surface-2)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }}>{v.scope || 'both'}</span></td>
                       <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>•••••••••••• (AES-256-GCM)</td>
                       <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-tertiary)' }}>{new Date(v.updated_at).toLocaleString()}</td>
                       <td style={{ textAlign: 'right' }}><button onClick={() => handleDeleteEnv(v.key)} className="btn-danger">Delete</button></td>

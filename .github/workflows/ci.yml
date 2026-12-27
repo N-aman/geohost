@@ -1,0 +1,51 @@
+name: GeoHost CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    name: Go Test (Race), Vet & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: geohost-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache-dependency-path: geohost-app/go.sum
+      - name: Vet
+        run: go vet ./...
+      - name: Test with race detector & coverage
+        run: go test -race -count=1 -cover ./internal/alerts ./internal/analytics ./internal/backup ./internal/breaker ./internal/cache ./internal/cluster ./internal/crypto ./internal/db ./internal/deploy ./internal/edgeproxy ./internal/gitclone ./internal/github ./internal/handlers ./internal/ratelimit ./internal/redact ./internal/runtime ./internal/scanner ./internal/upload
+      - name: Build all binaries
+        run: go build ./...
+
+  frontend:
+    name: Vitest & Vite Production Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: geohost-frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: geohost-frontend/package-lock.json
+      - run: npm ci
+      - run: npm test -- --run
+      - run: npm run build
+
+  scripts:
+    name: Shell Script Syntax Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n scripts/e2e-smoke.sh scripts/geohost-backup.sh

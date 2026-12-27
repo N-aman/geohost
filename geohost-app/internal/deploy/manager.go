@@ -487,20 +487,29 @@ func (m *Manager) ProcessStaticWorkspace(
 	}, nil
 }
 
-// DecryptProjectEnvVars returns a map of decrypted environment variables for a project.
+// DecryptProjectEnvVars returns a map of all decrypted environment variables for a project.
 func (m *Manager) DecryptProjectEnvVars(projectID int64) (map[string]string, error) {
+	return m.DecryptProjectEnvVarsByScope(projectID, "all")
+}
+
+// DecryptProjectEnvVarsByScope returns decrypted env vars matching scope ("build", "runtime", or "all").
+// Variables marked "both" are always included in build and runtime scopes.
+func (m *Manager) DecryptProjectEnvVarsByScope(projectID int64, scope string) (map[string]string, error) {
 	rows, err := m.DB.GetAllEnvVarsEncrypted(projectID)
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[string]string, len(rows))
 	for _, r := range rows {
-		val, err := m.Box.Decrypt(r.ValueEnc)
-		if err != nil {
-			log.Printf("deploy: failed decrypting env var %s for project %d", r.Key, projectID)
+		rs := db.NormalizeEnvScope(r.Scope)
+		if scope != "all" && rs != "both" && rs != scope {
 			continue
 		}
-		out[r.Key] = val
+		plain, err := m.Box.Decrypt(r.ValueEnc)
+		if err != nil {
+			continue
+		}
+		out[r.Key] = plain
 	}
 	return out, nil
 }
@@ -807,8 +816,10 @@ func (m *Manager) deployDynamicWorkspace(
 	if err != nil {
 		return err
 	}
-	envVars, _ := m.DecryptProjectEnvVars(project.ID)
-	m.setRedactor(deployID, envVars)
+	// Decrypt ALL env vars for log redaction, but inject ONLY runtime+both vars into the live container.
+	allEnvVars, _ := m.DecryptProjectEnvVars(project.ID)
+	m.setRedactor(deployID, allEnvVars)
+	envVars, _ := m.DecryptProjectEnvVarsByScope(project.ID, "runtime")
 	if envVars == nil {
 		envVars = map[string]string{}
 	}
@@ -998,7 +1009,7 @@ func (m *Manager) Rollback(project *db.ProjectDetail, targetDeployID int64, acto
 	if err != nil {
 		return err
 	}
-	envVars, _ := m.DecryptProjectEnvVars(project.ID)
+	envVars, _ := m.DecryptProjectEnvVarsByScope(project.ID, "runtime")
 	newCID, err := m.Runtime.RunContainer(ctx, dep.ReleasePath, runtime.BuildAndRunOptions{
 		ProjectID:     project.ID,
 		DeploymentID:  targetDeployID,

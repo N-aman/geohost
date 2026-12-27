@@ -18,6 +18,8 @@ const AdminLogin = lazy(() => import('./pages/AdminLogin.jsx'))
 const Login = lazy(() => import('./pages/Login.jsx'))
 const Privacy = lazy(() => import('./pages/Privacy.jsx'))
 const Terms = lazy(() => import('./pages/Terms.jsx'))
+const Docs = lazy(() => import('./pages/Docs.jsx'))
+const PlatformStatus = lazy(() => import('./pages/PlatformStatus.jsx'))
 
 function ScrollToTop() {
   const { pathname } = useLocation()
@@ -75,6 +77,8 @@ export default function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/privacy" element={<Privacy />} />
           <Route path="/terms" element={<Terms />} />
+          <Route path="/docs" element={<Docs />} />
+          <Route path="/platform-status" element={<PlatformStatus />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>

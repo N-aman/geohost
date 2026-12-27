@@ -618,33 +618,53 @@ type EnvVarMeta struct {
 	ID        int64     `json:"id"`
 	Key       string    `json:"key"`
 	IsSecret  bool      `json:"is_secret"`
+	Scope     string    `json:"scope"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type EnvVarEncrypted struct {
 	Key      string
 	ValueEnc string
+	Scope    string
+}
+
+// NormalizeEnvScope returns a valid env var scope: "build", "runtime", or "both".
+func NormalizeEnvScope(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "build":
+		return "build"
+	case "runtime":
+		return "runtime"
+	default:
+		return "both"
+	}
 }
 
 func (d *DB) UpsertEnvVar(projectID int64, key, valueEnc string, isSecret bool) error {
+	return d.UpsertEnvVarScoped(projectID, key, valueEnc, isSecret, "both")
+}
+
+func (d *DB) UpsertEnvVarScoped(projectID int64, key, valueEnc string, isSecret bool, scope string) error {
 	if !ValidEnvKey(key) {
 		return fmt.Errorf("invalid environment variable key %q", key)
 	}
+	normScope := NormalizeEnvScope(scope)
 	_, err := d.conn.Exec(
-		`INSERT INTO project_env_vars (project_id, key, value_enc, is_secret, updated_at)
-		 VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+		`INSERT INTO project_env_vars (project_id, key, value_enc, is_secret, scope, updated_at)
+		 VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 		 ON CONFLICT(project_id, key) DO UPDATE SET
 		   value_enc = excluded.value_enc,
 		   is_secret = excluded.is_secret,
+		   scope = excluded.scope,
 		   updated_at = CURRENT_TIMESTAMP`,
-		projectID, key, valueEnc, boolToInt(isSecret),
+		projectID, key, valueEnc, boolToInt(isSecret), normScope,
 	)
 	return err
 }
 
 func (d *DB) ListEnvVarMeta(projectID int64) ([]EnvVarMeta, error) {
 	rows, err := d.conn.Query(
-		`SELECT id, key, is_secret, updated_at FROM project_env_vars WHERE project_id = ? ORDER BY key ASC`,
+		`SELECT id, key, is_secret, COALESCE(scope, 'both'), updated_at FROM project_env_vars WHERE project_id = ? ORDER BY key ASC`,
 		projectID,
 	)
 	if err != nil {
@@ -655,7 +675,7 @@ func (d *DB) ListEnvVarMeta(projectID int64) ([]EnvVarMeta, error) {
 	var out []EnvVarMeta
 	for rows.Next() {
 		var e EnvVarMeta
-		if err := rows.Scan(&e.ID, &e.Key, &e.IsSecret, &e.UpdatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.Key, &e.IsSecret, &e.Scope, &e.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -668,7 +688,7 @@ func (d *DB) ListEnvVarMeta(projectID int64) ([]EnvVarMeta, error) {
 
 func (d *DB) GetAllEnvVarsEncrypted(projectID int64) ([]EnvVarEncrypted, error) {
 	rows, err := d.conn.Query(
-		`SELECT key, value_enc FROM project_env_vars WHERE project_id = ? ORDER BY key ASC`,
+		`SELECT key, value_enc, COALESCE(scope, 'both') FROM project_env_vars WHERE project_id = ? ORDER BY key ASC`,
 		projectID,
 	)
 	if err != nil {
@@ -679,7 +699,7 @@ func (d *DB) GetAllEnvVarsEncrypted(projectID int64) ([]EnvVarEncrypted, error) 
 	var out []EnvVarEncrypted
 	for rows.Next() {
 		var e EnvVarEncrypted
-		if err := rows.Scan(&e.Key, &e.ValueEnc); err != nil {
+		if err := rows.Scan(&e.Key, &e.ValueEnc, &e.Scope); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
