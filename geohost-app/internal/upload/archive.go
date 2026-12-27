@@ -63,6 +63,8 @@ var allowedExtensionlessFiles = map[string]bool{
 	".python-version": true,
 	".browserslistrc": true,
 	".editorconfig":   true,
+	".env.example":    true,
+	".env.template":   true,
 }
 
 // IsAllowedFile checks whether a filename is permitted under mode.
