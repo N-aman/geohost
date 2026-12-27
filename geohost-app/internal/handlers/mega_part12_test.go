@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"geohost/internal/db"
+	"geohost/internal/deploy"
 	ghclient "geohost/internal/github"
 	"geohost/internal/runtime"
 )
@@ -194,9 +195,8 @@ func TestWave12FaultToleranceAndEdgeBranches(t *testing.T) {
 	// UploadHandler quota reached!
 	cfgQ := *apiDeps.Cfg
 	cfgQ.MaxProjectsPerUser = 1
-	qDeployer := *apiDeps.Deployer
-	qDeployer.Cfg = &cfgQ
-	upQ := UploadHandler(UploadDeps{DB: database, DataDir: apiDeps.Cfg.DataDir, MaxUploadBytes: 1 << 20, MaxExtractedBytes: 1 << 20, MaxExtractFiles: 50, Deployer: &qDeployer})
+	qDeployer := &deploy.Manager{Cfg: &cfgQ}
+	upQ := UploadHandler(UploadDeps{DB: database, DataDir: apiDeps.Cfg.DataDir, MaxUploadBytes: 1 << 20, MaxExtractedBytes: 1 << 20, MaxExtractFiles: 50, Deployer: qDeployer})
 	var qb bytes.Buffer
 	qmw := multipart.NewWriter(&qb)
 	_ = qmw.WriteField("subdomain", "w12-quota")
