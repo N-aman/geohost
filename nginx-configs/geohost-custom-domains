@@ -4,6 +4,7 @@
 server {
     listen 127.0.0.1:8090 default_server;
     server_name _;
+    server_tokens off;
 
     absolute_redirect off;
 
@@ -18,6 +19,7 @@ server {
         proxy_set_header X-Original-URI $request_uri;
         proxy_set_header X-Referer $http_referer;
         proxy_set_header X-User-Agent $http_user_agent;
+        proxy_set_header X-Accept-Language $http_accept_language;
     }
 
     location / {
@@ -42,9 +44,12 @@ server {
         root /srv/geohost/data/approved/$release_dir;
         try_files $uri $uri/index.html /index.html =404;
 
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header X-Frame-Options "SAMEORIGIN" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+        add_header X-Request-Id $request_id always;
     }
 
     location @dynamic_proxy {
@@ -56,12 +61,26 @@ server {
         proxy_set_header X-Real-IP $http_cf_connecting_ip;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-Id $request_id;
+        # Strip spoofable internal proxy control headers from external clients
+        proxy_set_header X-GeoHost-Replay "";
+        proxy_set_header X-GeoHost-Shadow "";
+        proxy_set_header X-GeoHost-Track "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
-        proxy_read_timeout 60s;
-        proxy_send_timeout 60s;
+        # Disable buffering so SSE and AI token streams flush immediately
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_hide_header X-Powered-By;
+        proxy_hide_header Server;
 
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header X-Frame-Options "SAMEORIGIN" always;
         add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+        add_header X-Request-Id $request_id always;
     }
 }

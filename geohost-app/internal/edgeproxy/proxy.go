@@ -9,7 +9,10 @@ package edgeproxy
 import (
 	"bytes"
 	"context"
+	crand "crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"math/rand"
@@ -114,6 +117,11 @@ func (cw *countingWriter) Flush() {
 // ServeHTTP handles dynamic requests forwarded from Nginx via /_edge/proxy/{projectID}/...
 // or tunnel requests forwarded via X-Original-Host.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	reqID := EnsureRequestID(r)
+	w.Header().Set("X-Request-Id", reqID)
+	// Strip spoofable internal control headers that must never be trusted from inbound traffic
+	SanitizeInboundHeaders(r.Header)
+
 	origHost := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Host")))
 	if origHost == "" {
 		origHost = strings.ToLower(strings.TrimSpace(r.Host))
@@ -246,6 +254,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			w.Header().Set("X-GeoHost-Track", track)
 			w.Header().Set("X-GeoHost-Edge-Cache", "HIT")
+			ApplyResponseHardening(w.Header())
 			w.WriteHeader(http.StatusOK)
 			n, _ := w.Write(item.body)
 			if p.Metrics != nil {
@@ -258,7 +267,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 7. Reverse proxy with exact egress byte metering, asset caching, opt-in capture, and 4xx/5xx error ring
 	reqStart := time.Now()
 	autoBeaconOn := p.AutoBeacon != nil && p.AutoBeacon.IsEnabled(projectID) && r.Method == http.MethodGet
-	captureOn := p.Capture != nil && p.Capture.IsEnabled(projectID) && r.Header.Get("X-GeoHost-Replay") != "1"
+	captureOn := p.Capture != nil && p.Capture.IsEnabled(projectID)
 	var capReqBody string
 	var capReqTrunc bool
 	if captureOn && r.Body != nil {
@@ -283,11 +292,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var capRespHdr http.Header
 	cw := &countingWriter{ResponseWriter: w}
 	rp := httputil.NewSingleHostReverseProxy(targetURL)
+	// Flush immediately so SSE (text/event-stream) and AI token streams never stall in buffers.
+	rp.FlushInterval = -1
 	origDirector := rp.Director
 	rp.Director = func(req *http.Request) {
 		origDirector(req)
 		req.Host = origHost
 		req.Header.Set("X-Forwarded-Host", origHost)
+		req.Header.Set("X-Request-Id", reqID)
 		req.Header.Set("X-GeoHost-Track", track)
 		if autoBeaconOn {
 			// Request uncompressed HTML over loopback so injection needs zero CPU decompression;
@@ -297,6 +309,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	rp.ModifyResponse = func(resp *http.Response) error {
 		resp.Header.Set("X-GeoHost-Track", track)
+		resp.Header.Set("X-Request-Id", reqID)
+		ApplyResponseHardening(resp.Header)
 		if autoBeaconOn && resp.StatusCode == http.StatusOK && resp.Header.Get("Content-Encoding") == "" &&
 			strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
 			htmlBody, hErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024+1))
@@ -496,6 +510,7 @@ func (p *Proxy) resolveHost(host string) (*db.ResolvedRoute, error) {
 func serveCircuitBreakerResponse(w http.ResponseWriter, status int, subdomain, reason, action string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("X-GeoHost-Circuit-Breaker", "active")
+	ApplyResponseHardening(w.Header())
 	w.WriteHeader(status)
 	fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><title>GeoHost Circuit Breaker</title>
 <style>body{margin:0;background:#111110;color:#f5f5ee;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh}
@@ -503,5 +518,69 @@ func serveCircuitBreakerResponse(w http.ResponseWriter, status int, subdomain, r
 h1{font-size:18px;margin:0 0 8px;color:#f59e0b}p{font-size:13px;color:#a0a59e;line-height:1.5;margin:0}</style></head>
 <body><div class="card"><h1>Traffic Circuit Breaker Triggered (%d)</h1>
 <p><strong>%s</strong> hit its configured hard protection threshold (%s). Action: <code>%s</code>. No runaway overages occurred — the site owner can reset the breaker in the GeoHost dashboard.</p></div></body></html>`,
-		status, subdomain, reason, action)
+		status, html.EscapeString(subdomain), html.EscapeString(reason), html.EscapeString(action))
+}
+
+// EnsureRequestID returns a validated X-Request-Id from the request or generates a
+// fresh 128-bit hex correlation ID when absent or containing unsafe characters.
+func EnsureRequestID(r *http.Request) string {
+	cur := strings.TrimSpace(r.Header.Get("X-Request-Id"))
+	if isValidRequestID(cur) {
+		return cur
+	}
+	var b [16]byte
+	if _, err := crand.Read(b[:]); err == nil {
+		id := hex.EncodeToString(b[:])
+		r.Header.Set("X-Request-Id", id)
+		return id
+	}
+	id := strconv.FormatInt(time.Now().UnixNano(), 16)
+	r.Header.Set("X-Request-Id", id)
+	return id
+}
+
+func isValidRequestID(s string) bool {
+	if len(s) < 8 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// SanitizeInboundHeaders strips internal proxy control headers that external clients
+// must not spoof (replay suppression, shadow suppression, forced track label).
+func SanitizeInboundHeaders(h http.Header) {
+	if h == nil {
+		return
+	}
+	h.Del("X-GeoHost-Replay")
+	h.Del("X-GeoHost-Shadow")
+	h.Del("X-GeoHost-Track")
+}
+
+// ApplyResponseHardening removes leaking upstream stack fingerprints and sets
+// baseline transport/privacy security headers without overriding stricter app headers.
+func ApplyResponseHardening(h http.Header) {
+	if h == nil {
+		return
+	}
+	h.Del("X-Powered-By")
+	h.Del("Server")
+	if h.Get("Strict-Transport-Security") == "" {
+		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+	}
+	if h.Get("X-Content-Type-Options") == "" {
+		h.Set("X-Content-Type-Options", "nosniff")
+	}
+	if h.Get("Referrer-Policy") == "" {
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	}
+	if h.Get("Permissions-Policy") == "" {
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+	}
 }

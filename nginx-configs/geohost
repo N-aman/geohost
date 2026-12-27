@@ -5,6 +5,7 @@
 server {
     listen 127.0.0.1:8090;
     server_name "~^(?<subdomain>[a-z0-9-]{3,63})\.geohost\.site$";
+    server_tokens off;
 
     absolute_redirect off;
 
@@ -49,9 +50,12 @@ server {
         root /srv/geohost/data/approved/$release_dir;
         try_files $uri $uri/index.html /index.html =404;
 
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header X-Frame-Options "SAMEORIGIN" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+        add_header X-Request-Id $request_id always;
         add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https: blob:; connect-src 'self' https: wss:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';" always;
     }
 
@@ -64,13 +68,26 @@ server {
         proxy_set_header X-Real-IP $http_cf_connecting_ip;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-Id $request_id;
+        # Strip spoofable internal proxy control headers from external clients
+        proxy_set_header X-GeoHost-Replay "";
+        proxy_set_header X-GeoHost-Shadow "";
+        proxy_set_header X-GeoHost-Track "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
-        proxy_read_timeout 60s;
-        proxy_send_timeout 60s;
+        # Disable buffering so SSE and AI token streams flush immediately
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_hide_header X-Powered-By;
+        proxy_hide_header Server;
 
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header X-Frame-Options "SAMEORIGIN" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+        add_header X-Request-Id $request_id always;
     }
 }
