@@ -61,7 +61,9 @@ export function TimeSeriesChart({ data = [], height = 220 }) {
         {data.map((d, i) => (
           <g key={d.date}>
             {i % labelStep === 0 && (
-              <text x={xFor(i)} y={h - 8} textAnchor="middle" fill="#737871" fontSize="9.5" fontFamily="JetBrains Mono, monospace">{d.date.slice(5)}</text>
+              <text x={xFor(i)} y={h - 8} textAnchor="middle" fill="#737871" fontSize="9.5" fontFamily="JetBrains Mono, monospace">
+                {d.date.length > 10 ? d.date.slice(11, 16) : d.date.slice(5)}
+              </text>
             )}
             <rect
               x={xFor(i) - Math.max(4, innerW / Math.max(data.length, 1) / 2)}

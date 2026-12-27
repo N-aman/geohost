@@ -184,6 +184,26 @@ func growthPct(curr, prev int64) float64 {
 	return math.Round((float64(curr-prev)*100.0/float64(prev))*10) / 10
 }
 
+func fillRolling24hSeries(raw map[string]DailyMetric, now time.Time) ([]DailyMetric, string, int64) {
+	end := now.UTC().Truncate(time.Hour)
+	out := make([]DailyMetric, 0, 24)
+	peakLabel := ""
+	var peakVal int64
+	for i := 23; i >= 0; i-- {
+		key := end.Add(-time.Duration(i) * time.Hour).Format("2006-01-02 15:00")
+		m, ok := raw[key]
+		if !ok {
+			m = DailyMetric{Date: key}
+		}
+		if m.Pageviews > peakVal {
+			peakVal = m.Pageviews
+			peakLabel = key
+		}
+		out = append(out, m)
+	}
+	return out, peakLabel, peakVal
+}
+
 func fillDailySeries(raw map[string]DailyMetric, days int) ([]DailyMetric, string, int64) {
 	if days < 1 {
 		days = 1
@@ -446,6 +466,12 @@ func (d *DB) GetAnalyticsSummary(projectID int64, days int, humansOnly ...bool) 
 	now := time.Now().UTC()
 	since := now.AddDate(0, 0, -days)
 	prevSince := since.AddDate(0, 0, -days)
+	bucketExpr := `strftime('%Y-%m-%d', created_at)`
+	if days == 1 {
+		since = now.Add(-24 * time.Hour)
+		prevSince = since.Add(-24 * time.Hour)
+		bucketExpr = `strftime('%Y-%m-%d %H:00', created_at)`
+	}
 
 	summary := &AnalyticsSummary{
 		ProjectID:  projectID,
@@ -487,7 +513,7 @@ func (d *DB) GetAnalyticsSummary(projectID int64, days int, humansOnly ...bool) 
 
 	dayMap := make(map[string]DailyMetric)
 	if dayRows, err := d.conn.Query(
-		`SELECT strftime('%Y-%m-%d', created_at),
+		`SELECT `+bucketExpr+`,
 		        COUNT(*),
 		        COUNT(DISTINCT visitor_hash),
 		        SUM(CASE WHEN COALESCE(NULLIF(traffic_class,''),'human') <> 'human' THEN 1 ELSE 0 END)
@@ -502,7 +528,11 @@ func (d *DB) GetAnalyticsSummary(projectID int64, days int, humansOnly ...bool) 
 			}
 		}
 	}
-	summary.ByDay, summary.PeakDay, summary.PeakDayViews = fillDailySeries(dayMap, days)
+	if days == 1 {
+		summary.ByDay, summary.PeakDay, summary.PeakDayViews = fillRolling24hSeries(dayMap, now)
+	} else {
+		summary.ByDay, summary.PeakDay, summary.PeakDayViews = fillDailySeries(dayMap, days)
+	}
 
 	hourMap := make(map[int]int64)
 	if hrRows, err := d.conn.Query(
@@ -545,6 +575,12 @@ func (d *DB) GetPlatformAnalytics(days int, humansOnly ...bool) (*PlatformAnalyt
 	now := time.Now().UTC()
 	since := now.AddDate(0, 0, -days)
 	prevSince := since.AddDate(0, 0, -days)
+	bucketExpr := `strftime('%Y-%m-%d', created_at)`
+	if days == 1 {
+		since = now.Add(-24 * time.Hour)
+		prevSince = since.Add(-24 * time.Hour)
+		bucketExpr = `strftime('%Y-%m-%d %H:00', created_at)`
+	}
 
 	out := &PlatformAnalytics{
 		Days:             days,
@@ -599,7 +635,7 @@ func (d *DB) GetPlatformAnalytics(days int, humansOnly ...bool) (*PlatformAnalyt
 
 	dayMap := make(map[string]DailyMetric)
 	if rows, err := d.conn.Query(
-		`SELECT strftime('%Y-%m-%d', created_at),
+		`SELECT `+bucketExpr+`,
 		        COUNT(*),
 		        COUNT(DISTINCT visitor_hash),
 		        SUM(CASE WHEN COALESCE(NULLIF(traffic_class,''),'human') <> 'human' THEN 1 ELSE 0 END)
@@ -613,7 +649,11 @@ func (d *DB) GetPlatformAnalytics(days int, humansOnly ...bool) (*PlatformAnalyt
 			}
 		}
 	}
-	out.ByDay, out.PeakDay, out.PeakDayViews = fillDailySeries(dayMap, days)
+	if days == 1 {
+		out.ByDay, out.PeakDay, out.PeakDayViews = fillRolling24hSeries(dayMap, now)
+	} else {
+		out.ByDay, out.PeakDay, out.PeakDayViews = fillDailySeries(dayMap, days)
+	}
 
 	hourMap := make(map[int]int64)
 	if rows, err := d.conn.Query(
