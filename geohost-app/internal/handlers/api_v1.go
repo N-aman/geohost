@@ -1595,6 +1595,52 @@ func DeploymentRouterHandler(deps APIv1Deps) http.HandlerFunc {
 			handleDeploymentDebugShell(deps, w, r, uid, dep, parts[2:])
 			return
 		}
+		if len(parts) == 2 && parts[1] == "diagnose" {
+			rep := deploy.DiagnoseBuildFailure(dep.ID, dep.BuildLogs, dep.ErrorMessage)
+			WriteJSON(w, http.StatusOK, rep)
+			return
+		}
+		if len(parts) == 2 && parts[1] == "autoheal" && r.Method == http.MethodPost {
+			var req struct {
+				PatchID string `json:"patch_id"`
+			}
+			_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+			proj, _ := deps.DB.GetProjectDetail(dep.ProjectID)
+			if proj == nil {
+				WriteJSONError(w, http.StatusNotFound, "project not found")
+				return
+			}
+			if req.PatchID == "bind-all-interfaces" {
+				for _, kv := range [][2]string{{"HOSTNAME", "0.0.0.0"}, {"HOST", "0.0.0.0"}} {
+					if enc, eErr := deps.Box.Encrypt(kv[1]); eErr == nil {
+						_ = deps.DB.UpsertEnvVar(proj.ID, kv[0], enc, false)
+					}
+				}
+			}
+			var token string
+			if proj.OwnerID != nil {
+				if enc, err := deps.DB.GetGitHubTokenEnc(*proj.OwnerID); err == nil && enc != "" {
+					token, _ = deps.Box.Decrypt(enc)
+				}
+			}
+			newDepID, err := deps.DB.CreateDeployment(db.Deployment{
+				ProjectID: proj.ID,
+				Source:    proj.SourceType,
+				Status:    "queued",
+				Branch:    proj.RepoBranch,
+				CommitMsg: "Auto-heal retry (" + req.PatchID + ")",
+			})
+			if err != nil {
+				WriteJSONError(w, http.StatusInternalServerError, "failed queueing auto-heal redeploy")
+				return
+			}
+			deps.DB.RecordAuditLog(&proj.ID, "deploy.autoheal", &uid, "patch="+req.PatchID)
+			if proj.RepoURL != "" {
+				deps.Deployer.DeployFromGitAsync(proj, newDepID, &uid, token, "", proj.RepoBranch)
+			}
+			WriteJSON(w, http.StatusAccepted, map[string]any{"ok": true, "deployment_id": newDepID, "patch_id": req.PatchID})
+			return
+		}
 		if len(parts) == 2 && parts[1] == "manifest" {
 			manifest, _ := deps.DB.GetDeploymentManifest(dep.ID)
 			if manifest == "" {

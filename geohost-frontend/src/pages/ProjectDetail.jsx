@@ -40,6 +40,8 @@ export default function ProjectDetail() {
   const [branchBusy, setBranchBusy] = useState(false)
   const [snapBench, setSnapBench] = useState(null)
   const [snapRunning, setSnapRunning] = useState(false)
+  const [healReport, setHealReport] = useState(null)
+  const [healing, setHealing] = useState(false)
   const [rotateDraft, setRotateDraft] = useState({})
   const [rotating, setRotating] = useState(false)
   const [domains, setDomains] = useState([])
@@ -803,10 +805,69 @@ export default function ProjectDetail() {
           </div>
           {selectedLogs && (
             <div className="inst-panel">
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
                 <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}>Deployment #{selectedLogs.deployment_id} Logs ({selectedLogs.status}) · <span style={{ color: 'var(--state-live)' }}>Secrets Redacted</span></strong>
-                <button onClick={() => setSelectedLogs(null)} className="btn-secondary" style={{ padding: '2px 8px', fontSize: '11px' }}>Close</button>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {(selectedLogs.status === 'failed' || selectedLogs.error_message) && (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      style={{ padding: '2px 10px', fontSize: '11px' }}
+                      disabled={healing}
+                      onClick={async () => {
+                        setHealing(true)
+                        try {
+                          const res = await fetch(`/api/v1/deployments/${selectedLogs.deployment_id}/diagnose`, { credentials: 'include' })
+                          if (res.ok) setHealReport(await res.json())
+                        } finally {
+                          setHealing(false)
+                        }
+                      }}
+                    >
+                      {healing ? 'Diagnosing...' : '⚡ Auto-Heal Diagnose'}
+                    </button>
+                  )}
+                  <button onClick={() => { setSelectedLogs(null); setHealReport(null) }} className="btn-secondary" style={{ padding: '2px 8px', fontSize: '11px' }}>Close</button>
+                </div>
               </div>
+              {healReport && healReport.deployment_id === selectedLogs.deployment_id && (
+                <div style={{ marginBottom: '12px', padding: '12px', background: '#141513', border: '1px solid var(--accent-primary)', borderRadius: 'var(--radius-sm)' }}>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', fontWeight: 700, color: 'var(--accent-primary)', marginBottom: '8px' }}>
+                    AUTO-HEAL ENGINE: {healReport.summary}
+                  </div>
+                  {(healReport.patches || []).map(pt => (
+                    <div key={pt.id} style={{ marginBottom: '10px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '4px' }}>
+                        <span style={{ fontSize: '12px', fontWeight: 600 }}>{pt.title} <code style={{ fontSize: '10px', color: 'var(--text-tertiary)' }}>({pt.file} · {pt.confidence})</code></span>
+                        {pt.action_kind === 'redeploy_env' && (
+                          <button
+                            type="button"
+                            className="btn-success"
+                            style={{ fontSize: '10px', padding: '2px 8px' }}
+                            onClick={async () => {
+                              const res = await fetch(`/api/v1/deployments/${selectedLogs.deployment_id}/autoheal`, {
+                                method: 'POST', credentials: 'include',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ patch_id: pt.id }),
+                              })
+                              const d = await res.json().catch(() => ({}))
+                              if (!res.ok) setToast({ type: 'error', message: d.error || 'Auto-heal failed' })
+                              else {
+                                setToast({ type: 'success', message: `Applied fix "${pt.id}" and queued deploy #${d.deployment_id}.` })
+                                loadAll()
+                              }
+                            }}
+                          >
+                            Apply Fix &amp; Redeploy
+                          </button>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>{pt.root_cause}</div>
+                      <pre style={{ margin: 0, padding: '8px', background: '#0b0b0a', borderRadius: 'var(--radius-sm)', fontFamily: 'var(--font-mono)', fontSize: '10px', overflowX: 'auto' }}>{pt.unified_diff}</pre>
+                    </div>
+                  ))}
+                </div>
+              )}
               {selectedLogs.error_message && <div style={{ color: 'var(--state-danger)', fontFamily: 'var(--font-mono)', fontSize: '11px', marginBottom: '8px' }}>Error: {selectedLogs.error_message}</div>}
               <pre ref={logRef} style={{ background: '#0b0b0a', padding: '12px', borderRadius: 'var(--radius-sm)', fontFamily: 'var(--font-mono)', fontSize: '11px', maxHeight: '300px', overflowY: 'auto', margin: 0, whiteSpace: 'pre-wrap' }}>
                 {selectedLogs.logs || '(no logs recorded)'}
