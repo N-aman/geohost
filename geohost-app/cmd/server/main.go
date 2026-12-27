@@ -11,7 +11,9 @@ import (
 	"syscall"
 	"time"
 
+	"geohost/internal/alerts"
 	"geohost/internal/analytics"
+	"geohost/internal/backup"
 	"geohost/internal/breaker"
 	"geohost/internal/cache"
 	"geohost/internal/cluster"
@@ -81,6 +83,46 @@ func main() {
 	deployer.StartCronScheduler(reaperCtx)
 	debugMgr.StartReaper(reaperCtx)
 	database.StartRetentionScheduler(reaperCtx, db.DefaultRetentionPolicy())
+
+	backupDir := filepath.Join(filepath.Dir(cfg.DataDir), "backups")
+	if os.Getenv("GEOHOST_BACKUP_DIR") != "" {
+		backupDir = os.Getenv("GEOHOST_BACKUP_DIR")
+	}
+	backupSecret := os.Getenv("GEOHOST_BACKUP_KEY")
+	if backupSecret == "" {
+		backupSecret = string(cfg.EncryptionKey)
+	}
+	backupDeps := handlers.BackupDeps{
+		BackupDir:    backupDir,
+		BackupSecret: backupSecret,
+		S3:           backup.LoadS3ConfigFromEnv(),
+	}
+	idemStore := handlers.NewIdempotencyStore()
+	alertEngine := alerts.NewEngine(
+		os.Getenv("GEOHOST_ALERT_WEBHOOK_URL"),
+		os.Getenv("GEOHOST_ALERT_WEBHOOK_SECRET"),
+	)
+	alertEngine.Start(reaperCtx, func() alerts.SignalSnapshot {
+		psi := runtime.ReadHostPressure(cfg.DataDir, 0)
+		agg := edgeProxy.Metrics.AggregateAll()
+		openCrash := 0
+		for _, st := range edgeProxy.CrashLoop.Snapshot() {
+			if st.State == "open" {
+				openCrash++
+			}
+		}
+		ageHrs, hasBackupDir := alerts.LatestBackupAgeHours(backupDir)
+		return alerts.SignalSnapshot{
+			CrashLoopOpenProjects: openCrash,
+			PSIMemSomeAvg10:       psi.MemSomeAvg10,
+			PSIMemFullAvg10:       psi.MemFullAvg10,
+			DiskFreePct:           readDiskFreePct(cfg.DataDir),
+			EdgeRequests:          agg.TotalRequests,
+			Edge5xx:               agg.Status5xx,
+			LatestBackupAgeHours:  ageHrs,
+			BackupDirConfigured:   hasBackupDir,
+		}
+	})
 
 	mux := http.NewServeMux()
 
@@ -201,9 +243,9 @@ func main() {
 		Scanner:           scannerInstance,
 		Deployer:          deployer,
 	}))
-	mux.HandleFunc("/api/v1/deploy/files", handlers.RequireAPIAuth(database, "deploy", handlers.DeployFilesHandler(apiDeps)))
-	mux.HandleFunc("/api/v1/deploy/inline", handlers.RequireAPIAuth(database, "deploy", handlers.DeployInlineHandler(apiDeps)))
-	mux.HandleFunc("/api/v1/deploy/git", handlers.RequireAPIAuth(database, "deploy", handlers.DeployGitHandler(apiDeps)))
+	mux.HandleFunc("/api/v1/deploy/files", handlers.RequireAPIAuth(database, "deploy", idemStore.Wrap(handlers.DeployFilesHandler(apiDeps))))
+	mux.HandleFunc("/api/v1/deploy/inline", handlers.RequireAPIAuth(database, "deploy", idemStore.Wrap(handlers.DeployInlineHandler(apiDeps))))
+	mux.HandleFunc("/api/v1/deploy/git", handlers.RequireAPIAuth(database, "deploy", idemStore.Wrap(handlers.DeployGitHandler(apiDeps))))
 	mux.HandleFunc("/api/v1/deploy/inspect", handlers.RequireAPIAuth(database, "deploy", handlers.InspectRepoHandler(apiDeps)))
 
 	mux.HandleFunc("/api/v1/projects", handlers.RequireAPIAuth(database, "read", handlers.ProjectsListHandler(apiDeps)))
@@ -229,6 +271,11 @@ func main() {
 	mux.HandleFunc("/admin/system-health", handlers.RequireAdmin(database, handlers.SystemHealthHandler(adminDeps)))
 	mux.HandleFunc("/admin/analytics", handlers.RequireAdmin(database, handlers.AdminAnalyticsHandler(database)))
 	mux.HandleFunc("/admin/metrics", handlers.RequireAdmin(database, handlers.AdminPrometheusHandler(metricsDeps)))
+	mux.HandleFunc("/admin/alerts", handlers.RequireAdmin(database, handlers.AdminAlertsHandler(alertEngine)))
+	mux.HandleFunc("/admin/alerts/test", handlers.RequireAdmin(database, handlers.AdminAlertsTestHandler(alertEngine)))
+	mux.HandleFunc("/admin/backups", handlers.RequireAdmin(database, handlers.AdminBackupsListHandler(backupDeps)))
+	mux.HandleFunc("/admin/backups/download", handlers.RequireAdmin(database, handlers.AdminBackupDownloadHandler(backupDeps)))
+	mux.HandleFunc("/admin/backups/replicate", handlers.RequireAdmin(database, handlers.AdminBackupReplicateHandler(backupDeps)))
 	mux.HandleFunc("/admin/cluster", handlers.RequireAdmin(database, handlers.AdminClusterHandler(clusterReg, runtimeMgr, cfg.DataDir)))
 	mux.HandleFunc("/admin/docker-prune", handlers.RequireAdmin(database, handlers.DockerPruneHandler(adminDeps)))
 	mux.HandleFunc("/admin/dynamic-inspect", handlers.RequireAdmin(database, handlers.DynamicInspectHandler(adminDeps)))
@@ -286,4 +333,12 @@ func main() {
 	edgeProxy.CloseIdleConnections()
 	_ = srv.Shutdown(ctx)
 	log.Println("geohost shutdown complete.")
+}
+
+func readDiskFreePct(dir string) float64 {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil || st.Blocks == 0 {
+		return -1
+	}
+	return float64(st.Bavail) * 100.0 / float64(st.Blocks)
 }

@@ -49,6 +49,7 @@ type Proxy struct {
 	AutoBeacon *AutoBeaconStore
 	CrashLoop  *runtime.CrashLoopGuard
 	Routing    *RoutingStore
+	Bulkhead   *Bulkhead
 	DataDir    string
 
 	transport *http.Transport
@@ -97,6 +98,7 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 		AutoBeacon: NewAutoBeaconStore(),
 		CrashLoop:  runtime.NewCrashLoopGuard(),
 		Routing:    NewRoutingStore(),
+		Bulkhead:   NewBulkhead(defaultMaxInflightPerProject),
 		transport:  newPooledTransport(),
 		waking:     make(map[int64]*wakeCall),
 		baseDom:    strings.ToLower(strings.TrimSpace(baseDomain)),
@@ -254,7 +256,20 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Scale-to-Zero Cold Start Wake-Up (singleflight coalescing + crash-loop backoff guard)
+	// 4. Per-project concurrency bulkhead (isolates slow/wedged containers from neighbors)
+	if p.Bulkhead != nil {
+		allowed, release := p.Bulkhead.Acquire(projectID)
+		if !allowed {
+			w.Header().Set("Retry-After", "1")
+			w.Header().Set("X-GeoHost-Edge-Error", "concurrency_limit")
+			ApplyResponseHardening(w.Header())
+			http.Error(w, "project concurrency limit reached; retry shortly", http.StatusServiceUnavailable)
+			return
+		}
+		defer release()
+	}
+
+	// 4b. Scale-to-Zero Cold Start Wake-Up (singleflight coalescing + crash-loop backoff guard)
 	if (project.RuntimeStatus == "sleeping" || project.RuntimeStatus == "paused") && project.RuntimeContainerID != "" && p.Runtime != nil {
 		if allowed, retryAfter, _ := p.CrashLoop.ShouldAllowRestart(projectID); !allowed {
 			secs := int(retryAfter.Seconds()) + 1
@@ -327,6 +342,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("ETag", item.etag)
 			}
 			w.Header().Set("X-GeoHost-Track", track)
+			ApplyEdgeCacheHints(r.URL.Path, w.Header())
 			ApplyResponseHardening(w.Header())
 			if MatchesIfNoneMatch(r.Header.Get("If-None-Match"), item.etag) {
 				w.Header().Set("X-GeoHost-Edge-Cache", "HIT-304")
@@ -397,6 +413,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Avoid duplicating X-Request-Id since httputil copies resp.Header via Add onto w.Header().
 		resp.Header.Del("X-Request-Id")
 		ApplyResponseHardening(resp.Header)
+		ApplyEdgeCacheHints(r.URL.Path, resp.Header)
 		if p.Routing != nil {
 			p.Routing.ApplyCustomHeaders(projectID, r.URL.Path, resp.Header)
 		}
