@@ -26,6 +26,15 @@ export default function ProjectDetail() {
   const [canaryHealth, setCanaryHealth] = useState(null)
   const [egressCheckHost, setEgressCheckHost] = useState('')
   const [egressCheckRes, setEgressCheckRes] = useState(null)
+  const [captureOn, setCaptureOn] = useState(false)
+  const [captures, setCaptures] = useState([])
+  const [capMeta, setCapMeta] = useState({ tunnel_online: false, canary_active: false })
+  const [selCapture, setSelCapture] = useState(null)
+  const [replayTarget, setReplayTarget] = useState('stable')
+  const [replayBody, setReplayBody] = useState('')
+  const [replayPath, setReplayPath] = useState('')
+  const [replayResult, setReplayResult] = useState(null)
+  const [replaying, setReplaying] = useState(false)
   const [rotateDraft, setRotateDraft] = useState({})
   const [rotating, setRotating] = useState(false)
   const [domains, setDomains] = useState([])
@@ -141,6 +150,15 @@ export default function ProjectDetail() {
       fetch(`/api/v1/projects/${id}/canary-health`, { credentials: 'include' })
         .then(r => (r.ok ? r.json() : null))
         .then(d => d && setCanaryHealth(d))
+        .catch(() => {})
+      fetch(`/api/v1/projects/${id}/captures`, { credentials: 'include' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => {
+          if (!d) return
+          setCaptureOn(Boolean(d.enabled))
+          setCaptures(d.captures || [])
+          setCapMeta({ tunnel_online: Boolean(d.tunnel_online), canary_active: Boolean(d.canary_active) })
+        })
         .catch(() => {})
     } catch (err) {
       setToast({ type: 'error', message: err.message })
@@ -583,7 +601,7 @@ export default function ProjectDetail() {
     { id: 'systems', label: `Systems & Stack${services.length ? ` (${services.length})` : ''}` },
     { id: 'env', label: `Env Vars (${envVars.length}${missingEnv.length ? ` · ${missingEnv.length} missing` : ''})` },
     { id: 'domains', label: `Custom Domains (${domains.length})` },
-    ...(isDynamic ? [{ id: 'runtime', label: 'Container Runtime' }] : []),
+    ...(isDynamic ? [{ id: 'runtime', label: 'Container Runtime' }, { id: 'replay', label: `Replay Debugger${captures.length ? ` (${captures.length})` : ''}` }] : []),
     { id: 'settings', label: 'Settings' },
   ]
 
@@ -1287,6 +1305,193 @@ export default function ProjectDetail() {
           <pre style={{ background: '#0b0b0a', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', padding: '12px', fontFamily: 'var(--font-mono)', fontSize: '11px', maxHeight: '360px', overflowY: 'auto', margin: 0, whiteSpace: 'pre-wrap' }}>
             {runtimeLogs || 'Click "Logs" to fetch container stdout/stderr.'}
           </pre>
+        </div>
+      )}
+
+      {/* PRODUCTION REQUEST CAPTURE & REPLAY DEBUGGER */}
+      {tab === 'replay' && isDynamic && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div className="inst-panel">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '15px' }}>Production Request Capture &amp; One-Click Replay</h3>
+                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '3px' }}>
+                  Opt-in in-RAM ring buffer (newest 60 dynamic requests, zero disk writes). <code>Authorization</code>, <code>Cookie</code>, API keys &amp; JSON secret fields are redacted before storage.
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className={captureOn ? 'btn-danger' : 'btn-primary'}
+                  onClick={async () => {
+                    const next = !captureOn
+                    const res = await fetch(`/api/v1/projects/${project.id}/captures/toggle`, {
+                      method: 'POST', credentials: 'include',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ enabled: next }),
+                    })
+                    if (res.ok) {
+                      setCaptureOn(next)
+                      setToast({ type: 'success', message: next ? 'Live request capture ENABLED (in-RAM, redacted).' : 'Live request capture paused.' })
+                    }
+                  }}
+                >
+                  {captureOn ? '● Recording (Click to Stop)' : 'Start Capturing Traffic'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={async () => {
+                    const res = await fetch(`/api/v1/projects/${project.id}/captures`, { credentials: 'include' })
+                    if (res.ok) {
+                      const d = await res.json()
+                      setCaptureOn(Boolean(d.enabled))
+                      setCaptures(d.captures || [])
+                      setCapMeta({ tunnel_online: Boolean(d.tunnel_online), canary_active: Boolean(d.canary_active) })
+                    }
+                  }}
+                >
+                  ↻ Refresh
+                </button>
+                {captures.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={async () => {
+                      await fetch(`/api/v1/projects/${project.id}/captures`, { method: 'DELETE', credentials: 'include' })
+                      setCaptures([])
+                      setSelCapture(null)
+                      setReplayResult(null)
+                    }}
+                  >
+                    Clear Buffer
+                  </button>
+                )}
+              </div>
+            </div>
+            <div style={{ marginTop: '10px', fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-tertiary)' }}>
+              Replay targets: <strong>stable</strong> (online) · <strong>canary</strong> ({capMeta.canary_active ? 'active' : 'inactive'}) · <strong>local tunnel</strong> ({capMeta.tunnel_online ? 'connected' : 'offline — run geohost-cli tunnel'})
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: selCapture ? 'minmax(280px, 1fr) minmax(360px, 1.4fr)' : '1fr', gap: '16px', alignItems: 'start' }}>
+            <div className="inst-table-container">
+              <table className="inst-table">
+                <thead>
+                  <tr><th>Time</th><th>Method</th><th>Path</th><th>Status</th><th>Latency</th></tr>
+                </thead>
+                <tbody>
+                  {captures.length === 0 ? (
+                    <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-tertiary)', padding: '24px', fontFamily: 'var(--font-mono)' }}>
+                      {captureOn ? 'Waiting for live HTTP traffic to this app...' : 'Enable recording above and hit your app URL to capture requests.'}
+                    </td></tr>
+                  ) : captures.map(c => (
+                    <tr
+                      key={c.id}
+                      onClick={() => {
+                        setSelCapture(c)
+                        setReplayPath(c.path + (c.query ? `?${c.query}` : ''))
+                        setReplayBody(c.req_body || '')
+                        setReplayResult(null)
+                      }}
+                      style={{ cursor: 'pointer', background: selCapture?.id === c.id ? 'var(--bg-surface-2)' : undefined }}
+                    >
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', whiteSpace: 'nowrap' }}>{new Date(c.timestamp).toLocaleTimeString()}</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', fontWeight: 700 }}>{c.method}</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.path}{c.query ? `?${c.query}` : ''}</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', fontWeight: 700, color: c.status >= 500 ? 'var(--state-danger)' : c.status >= 400 ? 'var(--accent-primary)' : 'var(--state-live)' }}>{c.status}</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px' }}>{c.latency_ms}ms</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {selCapture && (
+              <div className="inst-panel" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', fontWeight: 700 }}>
+                    #{selCapture.id} · {selCapture.method} {selCapture.path} → {selCapture.status} ({selCapture.latency_ms}ms)
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <select className="form-input" value={replayTarget} onChange={e => setReplayTarget(e.target.value)} style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', padding: '4px 8px' }}>
+                      <option value="stable">Target: Live Stable</option>
+                      <option value="canary" disabled={!capMeta.canary_active}>Target: Canary</option>
+                      <option value="tunnel" disabled={!capMeta.tunnel_online}>Target: CLI Tunnel</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={replaying}
+                      onClick={async () => {
+                        setReplaying(true)
+                        try {
+                          const [pOnly, qOnly = ''] = replayPath.split('?')
+                          const res = await fetch(`/api/v1/projects/${project.id}/captures/${selCapture.id}/replay`, {
+                            method: 'POST', credentials: 'include',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ target: replayTarget, path: pOnly, query: qOnly, body: replayBody }),
+                          })
+                          const data = await res.json().catch(() => ({}))
+                          if (!res.ok) setToast({ type: 'error', message: data.error || 'Replay failed' })
+                          else setReplayResult(data)
+                        } finally {
+                          setReplaying(false)
+                        }
+                      }}
+                    >
+                      {replaying ? 'Replaying...' : '▶ Replay Request'}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>EDITABLE PATH &amp; QUERY</label>
+                  <input className="form-input" value={replayPath} onChange={e => setReplayPath(e.target.value)} style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', marginTop: '4px' }} />
+                </div>
+
+                <div>
+                  <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>REQUEST HEADERS (REDACTED)</label>
+                  <pre style={{ margin: '4px 0 0', fontSize: '10px', fontFamily: 'var(--font-mono)', background: '#0b0b0a', padding: '8px', borderRadius: 'var(--radius-sm)', maxHeight: '110px', overflow: 'auto' }}>
+                    {Object.entries(selCapture.req_headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n') || '(none)'}
+                  </pre>
+                </div>
+
+                {(selCapture.method !== 'GET' && selCapture.method !== 'HEAD') && (
+                  <div>
+                    <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>EDITABLE REQUEST BODY (REDACTED)</label>
+                    <textarea className="form-input" rows={4} value={replayBody} onChange={e => setReplayBody(e.target.value)} style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', marginTop: '4px' }} />
+                  </div>
+                )}
+
+                <div>
+                  <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>ORIGINAL RESPONSE ({selCapture.status})</label>
+                  <pre style={{ margin: '4px 0 0', fontSize: '10px', fontFamily: 'var(--font-mono)', background: '#0b0b0a', padding: '8px', borderRadius: 'var(--radius-sm)', maxHeight: '140px', overflow: 'auto' }}>
+                    {selCapture.resp_body || '(binary/empty body)'}
+                  </pre>
+                </div>
+
+                {replayResult && (
+                  <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '12px' }}>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', marginBottom: '6px' }}>
+                      <strong>REPLAY DIFF ({replayResult.target_detail}):</strong>{' '}
+                      Status{' '}
+                      <strong style={{ color: replayResult.status_changed ? 'var(--accent-primary)' : 'var(--state-live)' }}>
+                        {replayResult.original_status} → {replayResult.replay_status}
+                      </strong>
+                      {' · '}Latency{' '}
+                      <strong>{replayResult.original_latency_ms}ms → {replayResult.replay_latency_ms}ms</strong>
+                      {' '}({replayResult.latency_delta_ms >= 0 ? '+' : ''}{replayResult.latency_delta_ms}ms)
+                      {' · '}Body: <strong>{replayResult.body_identical ? 'IDENTICAL' : 'CHANGED'}</strong>
+                    </div>
+                    <pre style={{ margin: 0, fontSize: '10px', fontFamily: 'var(--font-mono)', background: '#0b0b0a', padding: '8px', borderRadius: 'var(--radius-sm)', maxHeight: '160px', overflow: 'auto', border: '1px solid var(--accent-primary)' }}>
+                      {replayResult.replay_body || '(empty body)'}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

@@ -155,6 +155,7 @@ func main() {
 		EdgeAssets:  edgeProxy.Assets,
 		EdgeMetrics: edgeProxy.Metrics,
 		EdgeCanary:  edgeProxy.Canary,
+		EdgeCapture: edgeProxy.Capture,
 		DNSPin:      dnsPin,
 	}
 	v4Deps := handlers.V4Deps{

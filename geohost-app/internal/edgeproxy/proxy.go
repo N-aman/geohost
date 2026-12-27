@@ -36,6 +36,7 @@ type Proxy struct {
 	Assets  *AssetCache
 	Metrics *MetricsRing
 	Canary  *CanaryController
+	Capture *CaptureStore
 
 	wakeMu  sync.Mutex
 	waking  map[int64]*wakeCall
@@ -57,6 +58,7 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 		Assets:  NewAssetCache(),
 		Metrics: NewMetricsRing(),
 		Canary:  NewCanaryController(),
+		Capture: NewCaptureStore(),
 		waking:  make(map[int64]*wakeCall),
 		baseDom: strings.ToLower(strings.TrimSpace(baseDomain)),
 	}
@@ -64,6 +66,12 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 	if seeds, err := database.ListAllBreakerSeeds(); err == nil {
 		for _, s := range seeds {
 			brk.Seed(s.ProjectID, s.EgressBytesTotal, s.BreakerTripped, s.BreakerTripReason)
+		}
+	}
+	// Restore persisted opt-in capture toggles
+	if ids, err := database.ListCaptureEnabledProjects(); err == nil {
+		for _, id := range ids {
+			p.Capture.SetEnabled(id, true)
 		}
 	}
 	return p
@@ -239,8 +247,31 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 7. Reverse proxy with exact egress byte metering, asset caching, and 4xx/5xx error ring
+	// 7. Reverse proxy with exact egress byte metering, asset caching, opt-in capture, and 4xx/5xx error ring
 	reqStart := time.Now()
+	captureOn := p.Capture != nil && p.Capture.IsEnabled(projectID) && r.Header.Get("X-GeoHost-Replay") != "1"
+	var capReqBody string
+	var capReqTrunc bool
+	if captureOn && r.Body != nil {
+		rawReq, rErr := io.ReadAll(io.LimitReader(r.Body, maxCaptureReqBody+1))
+		if rErr == nil {
+			origReqBody := r.Body
+			if len(rawReq) > maxCaptureReqBody {
+				capReqBody = string(rawReq[:maxCaptureReqBody])
+				capReqTrunc = true
+				r.Body = struct {
+					io.Reader
+					io.Closer
+				}{Reader: io.MultiReader(bytes.NewReader(rawReq), origReqBody), Closer: origReqBody}
+			} else {
+				capReqBody = string(rawReq)
+				_ = origReqBody.Close()
+				r.Body = io.NopCloser(bytes.NewReader(rawReq))
+			}
+		}
+	}
+	var capRespBuf bytes.Buffer
+	var capRespHdr http.Header
 	cw := &countingWriter{ResponseWriter: w}
 	rp := httputil.NewSingleHostReverseProxy(targetURL)
 	origDirector := rp.Director
@@ -252,6 +283,26 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	rp.ModifyResponse = func(resp *http.Response) error {
 		resp.Header.Set("X-GeoHost-Track", track)
+		if captureOn {
+			capRespHdr = resp.Header.Clone()
+			ct := strings.ToLower(resp.Header.Get("Content-Type"))
+			if resp.Header.Get("Content-Encoding") == "" &&
+				(strings.Contains(ct, "json") || strings.Contains(ct, "text/") || strings.Contains(ct, "xml") || strings.Contains(ct, "javascript")) {
+				peek, pErr := io.ReadAll(io.LimitReader(resp.Body, maxCaptureRespBody+1))
+				if pErr == nil {
+					if len(peek) > maxCaptureRespBody {
+						capRespBuf.Write(peek[:maxCaptureRespBody])
+					} else {
+						capRespBuf.Write(peek)
+					}
+					origRespBody := resp.Body
+					resp.Body = struct {
+						io.Reader
+						io.Closer
+					}{Reader: io.MultiReader(bytes.NewReader(peek), origRespBody), Closer: origRespBody}
+				}
+			}
+		}
 		if r.Method == http.MethodGet && resp.StatusCode == http.StatusOK && p.Assets != nil &&
 			resp.Header.Get("Content-Encoding") == "" &&
 			IsCacheableAsset(r.URL.Path, resp.Header.Get("Cache-Control")) &&
@@ -291,6 +342,25 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Record anonymized 4xx/5xx error metadata + bounded real-time latency/path metrics
 	sent := atomic.LoadInt64(&cw.bytes)
 	latMS := time.Since(reqStart).Milliseconds()
+	if captureOn {
+		p.Capture.Record(CapturedRequest{
+			ProjectID:     projectID,
+			Method:        r.Method,
+			Path:          r.URL.Path,
+			Query:         r.URL.RawQuery,
+			Host:          origHost,
+			Track:         track,
+			ReqHeaders:    CaptureHTTPHeaders(r.Header),
+			ReqBody:       capReqBody,
+			ReqTruncated:  capReqTrunc,
+			ReqContentTyp: r.Header.Get("Content-Type"),
+			Status:        cw.status,
+			LatencyMS:     latMS,
+			RespHeaders:   CaptureHTTPHeaders(capRespHdr),
+			RespBody:      capRespBuf.String(),
+			RespBytes:     sent,
+		})
+	}
 	if p.Metrics != nil {
 		p.Metrics.Record(projectID, r.URL.Path, cw.status, latMS, sent, false, cacheKey != "")
 	}

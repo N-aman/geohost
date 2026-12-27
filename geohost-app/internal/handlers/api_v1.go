@@ -43,6 +43,7 @@ type APIv1Deps struct {
 	EdgeAssets  *edgeproxy.AssetCache
 	EdgeMetrics *edgeproxy.MetricsRing
 	EdgeCanary  *edgeproxy.CanaryController
+	EdgeCapture *edgeproxy.CaptureStore
 	DNSPin      *runtime.DNSPinGuard
 }
 
@@ -731,6 +732,13 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 
 		case "export":
 			handleProjectExport(deps, w, r, project)
+
+		case "captures":
+			sub := ""
+			if len(parts) > 2 {
+				sub = strings.Join(parts[2:], "/")
+			}
+			handleProjectCaptures(deps, w, r, uid, project, sub)
 
 		case "canary-health":
 			if r.Method != http.MethodGet {

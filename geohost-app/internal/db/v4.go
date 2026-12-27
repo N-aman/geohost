@@ -651,6 +651,36 @@ func (d *DB) GetProjectReceipt(projectID int64) (string, error) {
 	return raw, nil
 }
 
+// --- Opt-in Production Request Capture & Replay Debugger ---
+
+func (d *DB) SetProjectCaptureEnabled(projectID int64, on bool) error {
+	val := 0
+	if on {
+		val = 1
+	}
+	_, err := d.conn.Exec(
+		`UPDATE projects SET capture_enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		val, projectID,
+	)
+	return err
+}
+
+func (d *DB) ListCaptureEnabledProjects() ([]int64, error) {
+	rows, err := d.conn.Query(`SELECT id FROM projects WHERE capture_enabled = 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
 // --- Encrypted Project Notification Webhook ---
 
 func (d *DB) SetProjectNotifyWebhook(projectID int64, encURL string) error {
