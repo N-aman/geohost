@@ -70,6 +70,7 @@ func main() {
 	snapMgr := runtime.NewSnapshotManager(cfg.DataDir)
 	clusterReg := cluster.NewRegistry()
 	edgeProxy := edgeproxy.New(database, runtimeMgr, breakerMgr, tunnelHub, cfg.BaseDomain)
+	edgeProxy.DataDir = cfg.DataDir
 	deployer.OnConfigApplied = edgeProxy.Routing.Set
 
 	// Background Scale-to-Zero idle container reaper + DNS-drift egress reconciler + Debug Shell TTL reaper
@@ -99,12 +100,13 @@ func main() {
 
 	// 1. Internal Subdomain & Custom-Domain Resolution for Nginx auth_request
 	mux.HandleFunc("/resolve", handlers.ResolveHandler(handlers.ResolveDeps{
-		DB:         database,
-		Collector:  collector,
-		Cache:      cacheInstance,
-		Limiter:    limiter,
-		Tunnels:    tunnelHub,
-		BaseDomain: cfg.BaseDomain,
+		DB:          database,
+		Collector:   collector,
+		Cache:       cacheInstance,
+		Limiter:     limiter,
+		Tunnels:     tunnelHub,
+		EdgeRouting: edgeProxy.Routing,
+		BaseDomain:  cfg.BaseDomain,
 	}))
 
 	// 2. Archive Upload Endpoint (zip / tar.gz / tgz, static or dynamic)

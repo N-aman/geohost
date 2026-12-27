@@ -426,6 +426,9 @@ func (m *Manager) ProcessStaticWorkspace(
 		// Atomic symlink swap `current -> releases/<deployID>` for zero-downtime Nginx serving
 		updateCurrentSymlink(approvedRoot, relPath)
 
+		// Auto-detect & hot-reload optional geohost.toml rules (redirects/headers/crons)
+		m.maybeApplyGeoHostConfig(project, deployID, releaseDir)
+
 		fullReleasePath := filepath.Join(idStr, "releases", depStr)
 		if err := m.DB.SetProjectActiveRelease(project.ID, deployID, fullReleasePath, "approved", fileSizeBytes, report.Score, report.ToJSON()); err != nil {
 			return nil, err

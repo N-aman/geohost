@@ -25,6 +25,12 @@ server {
         proxy_set_header X-Accept-Language $http_accept_language;
     }
 
+    # Internal sendfile handoff for static sites with active geohost.toml rules (zero Go body I/O)
+    location /__internal_static/ {
+        internal;
+        alias /srv/geohost/data/approved/;
+    }
+
     location / {
         auth_request /internal/resolve;
         auth_request_set $project_id    $upstream_http_x_project_id;

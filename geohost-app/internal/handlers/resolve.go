@@ -10,17 +10,19 @@ import (
 	"geohost/internal/analytics"
 	"geohost/internal/cache"
 	"geohost/internal/db"
+	"geohost/internal/edgeproxy"
 	"geohost/internal/ratelimit"
 	"geohost/internal/runtime"
 )
 
 type ResolveDeps struct {
-	DB         *db.DB
-	Collector  *analytics.Collector
-	Cache      *cache.LRUCache
-	Limiter    *ratelimit.IPTokenBucketLimiter
-	Tunnels    *runtime.TunnelHub
-	BaseDomain string
+	DB          *db.DB
+	Collector   *analytics.Collector
+	Cache       *cache.LRUCache
+	Limiter     *ratelimit.IPTokenBucketLimiter
+	Tunnels     *runtime.TunnelHub
+	EdgeRouting *edgeproxy.RoutingStore
+	BaseDomain  string
 }
 
 // ResolveHandler implements high-concurrency subdomain AND custom-domain resolution
@@ -167,6 +169,17 @@ func ResolveHandler(deps ResolveDeps) http.HandlerFunc {
 			// for Scale-to-Zero cold starts, Canary splitting, and Egress Circuit Breakers.
 			w.Header().Set("X-Upstream-Port", "8081")
 		} else {
+			// If a static project has active geohost.toml rules (redirects/headers),
+			// route through edgeproxy which applies rules in memory and hands file I/O
+			// right back to Nginx sendfile() via X-Accel-Redirect (zero Nginx reload).
+			if deps.EdgeRouting != nil {
+				if cfg := deps.EdgeRouting.Get(route.ID); cfg != nil && (len(cfg.Redirects) > 0 || len(cfg.Headers) > 0) {
+					w.Header().Set("X-Project-Type", "dynamic")
+					w.Header().Set("X-Upstream-Port", "8081")
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+			}
 			relDir := route.StoragePath
 			if relDir == "" {
 				relDir = strconv.FormatInt(route.ID, 10)

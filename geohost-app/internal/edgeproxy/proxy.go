@@ -20,6 +20,9 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,6 +49,7 @@ type Proxy struct {
 	AutoBeacon *AutoBeaconStore
 	CrashLoop  *runtime.CrashLoopGuard
 	Routing    *RoutingStore
+	DataDir    string
 
 	transport *http.Transport
 	wakeMu    sync.Mutex
@@ -241,6 +245,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+	}
+
+	// 3c. Static site with geohost.toml custom headers: apply headers in memory,
+	// then hand body transfer right back to Nginx sendfile() via X-Accel-Redirect.
+	if project.ProjectType != "dynamic" {
+		p.serveStaticAccel(w, r, project)
+		return
 	}
 
 	// 4. Scale-to-Zero Cold Start Wake-Up (singleflight coalescing + crash-loop backoff guard)
@@ -626,6 +637,52 @@ func (p *Proxy) resolveHost(host string) (*db.ResolvedRoute, error) {
 		return p.DB.ResolveBySubdomain(sub)
 	}
 	return p.DB.ResolveByCustomDomain(host)
+}
+
+// serveStaticAccel resolves a safe path inside a static project's approved release,
+// applies geohost.toml custom headers + security hardening, and delegates file transfer
+// to Nginx sendfile() via X-Accel-Redirect (zero Go file I/O, zero Nginx reload).
+func (p *Proxy) serveStaticAccel(w http.ResponseWriter, r *http.Request, project *db.ProjectDetail) {
+	relDir := strings.Trim(strings.ReplaceAll(project.StoragePath, "\\", "/"), "/")
+	if relDir == "" || strings.Contains(relDir, "..") {
+		http.Error(w, "invalid release path", http.StatusInternalServerError)
+		return
+	}
+	cleanURL := path.Clean("/" + r.URL.Path)
+	if cleanURL == "/" {
+		cleanURL = "/index.html"
+	}
+	// Verify file exists when DataDir is configured so directories & SPA routes resolve cleanly.
+	if p.DataDir != "" {
+		base := filepath.Join(p.DataDir, "approved", filepath.FromSlash(relDir))
+		target := filepath.Join(base, filepath.FromSlash(strings.TrimPrefix(cleanURL, "/")))
+		if !strings.HasPrefix(target, base+string(filepath.Separator)) && target != base {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if fi, err := os.Stat(target); err == nil && fi.IsDir() {
+			cleanURL = path.Join(cleanURL, "index.html")
+			target = filepath.Join(base, filepath.FromSlash(strings.TrimPrefix(cleanURL, "/")))
+		}
+		if _, err := os.Stat(target); err != nil {
+			if project.SPAFallback {
+				cleanURL = "/index.html"
+			} else {
+				http.NotFound(w, r)
+				return
+			}
+		}
+	}
+	if p.Routing != nil {
+		p.Routing.ApplyCustomHeaders(project.ID, r.URL.Path, w.Header())
+	}
+	w.Header().Set("X-GeoHost-Static-Rules", "applied")
+	ApplyResponseHardening(w.Header())
+	w.Header().Set("X-Accel-Redirect", "/__internal_static/"+relDir+cleanURL)
+	w.WriteHeader(http.StatusOK)
+	if p.Metrics != nil {
+		p.Metrics.Record(project.ID, r.URL.Path, http.StatusOK, 0, 0, false, false)
+	}
 }
 
 // CloseIdleConnections releases pooled keepalive sockets during graceful shutdown.
