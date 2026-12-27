@@ -21,8 +21,9 @@ type Config struct {
 	DBPath     string
 	DataDir    string
 	ListenAddr string
-	BaseDomain string // e.g. "geohost.site"
-	PublicURL  string // e.g. "https://geohost.site"
+	BaseDomain     string // e.g. "geohost.site" (control plane)
+	AppsBaseDomain string // e.g. "geohost-apps.site" (optional separate registrable domain for tenant isolation)
+	PublicURL      string // e.g. "https://geohost.site"
 
 	// Upload & archive limits
 	MaxUploadBytes    int64
@@ -114,6 +115,7 @@ func Load() (*Config, error) {
 		DataDir:             dataDir,
 		ListenAddr:          listenAddr,
 		BaseDomain:          baseDomain,
+		AppsBaseDomain:      getEnv("APPS_BASE_DOMAIN", baseDomain),
 		PublicURL:           publicURL,
 		MaxUploadBytes:      getEnvInt64("GEOHOST_MAX_UPLOAD_BYTES", 50*1024*1024),
 		MaxExtractedBytes:   getEnvInt64("GEOHOST_MAX_EXTRACTED_BYTES", 200*1024*1024),

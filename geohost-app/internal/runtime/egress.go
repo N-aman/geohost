@@ -115,5 +115,15 @@ func (m *Manager) ApplyEgressPolicy(ctx context.Context, containerID, mode strin
 	if err := insertRule("-s", containerIP, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-m", "comment", "--comment", comment, "-j", "RETURN"); err != nil {
 		return resolvedIPs, fmt.Errorf("applying egress conntrack rule failed: %w", err)
 	}
+	// Best-effort mirrored IPv6 cleanup/drop so containers cannot bypass IPv4 egress blocks over IPv6
+	if out6, err := exec.CommandContext(ctx, "sudo", "-n", "ip6tables", "-S", "DOCKER-USER").Output(); err == nil {
+		for _, line := range strings.Split(string(out6), "\n") {
+			if strings.Contains(line, comment) && strings.HasPrefix(line, "-A ") {
+				delArgs := append([]string{"-n", "ip6tables", "-D"}, strings.Fields(strings.TrimPrefix(line, "-A "))...)
+				_ = exec.CommandContext(ctx, "sudo", delArgs...).Run()
+			}
+		}
+		_ = exec.CommandContext(ctx, "sudo", "-n", "ip6tables", "-I", "DOCKER-USER", "1", "-m", "comment", "--comment", comment, "-j", "DROP").Run()
+	}
 	return resolvedIPs, nil
 }

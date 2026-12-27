@@ -81,6 +81,7 @@ func main() {
 	deployer.StartAutoSleepReaper(reaperCtx)
 	deployer.StartEgressReconciler(reaperCtx)
 	deployer.StartCronScheduler(reaperCtx)
+	deployer.StartDebugSnapshotReaper(reaperCtx)
 	debugMgr.StartReaper(reaperCtx)
 	database.StartRetentionScheduler(reaperCtx, db.DefaultRetentionPolicy())
 

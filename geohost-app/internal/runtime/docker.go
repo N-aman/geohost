@@ -248,6 +248,16 @@ func GenerateDockerfile(detected DetectedProject, port int, startCmd string) (st
 // GenerateDockerfileWithBuildKit synthesizes a hardened Dockerfile, optionally
 // adding BuildKit cache mounts for dramatically faster repeat dependency installs.
 func GenerateDockerfileWithBuildKit(detected DetectedProject, port int, startCmd string, useBuildKit bool) (string, error) {
+	return GenerateDockerfileForProject(detected, port, startCmd, useBuildKit, 0)
+}
+
+// GenerateDockerfileForProject synthesizes a hardened Dockerfile with per-project
+// namespaced BuildKit cache mounts so tenants can never poison each other's package cache.
+func GenerateDockerfileForProject(detected DetectedProject, port int, startCmd string, useBuildKit bool, projectID int64) (string, error) {
+	cacheSuffix := "default"
+	if projectID > 0 {
+		cacheSuffix = fmt.Sprintf("p%d", projectID)
+	}
 	if port <= 0 || port > 65535 {
 		port = detected.ContainerPort
 	}
@@ -265,7 +275,7 @@ func GenerateDockerfileWithBuildKit(detected DetectedProject, port int, startCmd
 		}
 		cacheMount := ""
 		if useBuildKit {
-			cacheMount = "--mount=type=cache,id=geohost-npm,target=/home/app/.npm,uid=10001,gid=10001 "
+			cacheMount = fmt.Sprintf("--mount=type=cache,id=geohost-npm-%s,target=/home/app/.npm,uid=10001,gid=10001 ", cacheSuffix)
 		}
 		installStep := fmt.Sprintf("RUN %sif [ -f package-lock.json ]; then npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund; else npm install --omit=dev --no-audit --no-fund; fi", cacheMount)
 		buildStep := ""
@@ -299,7 +309,7 @@ CMD ["sh", "-c", %q]
 		pipCache := ""
 		pipFlag := "--no-cache-dir "
 		if useBuildKit {
-			pipCache = "--mount=type=cache,id=geohost-pip,target=/root/.cache/pip "
+			pipCache = fmt.Sprintf("--mount=type=cache,id=geohost-pip-%s,target=/root/.cache/pip ", cacheSuffix)
 			pipFlag = ""
 		}
 		return fmt.Sprintf(`FROM python:3.12-slim
@@ -318,7 +328,7 @@ CMD ["sh", "-c", %q]
 	case "go":
 		goCache := ""
 		if useBuildKit {
-			goCache = "--mount=type=cache,id=geohost-gomod,target=/go/pkg/mod "
+			goCache = fmt.Sprintf("--mount=type=cache,id=geohost-gomod-%s,target=/go/pkg/mod ", cacheSuffix)
 		}
 		return fmt.Sprintf(`FROM golang:1.22-alpine AS builder
 WORKDIR /src

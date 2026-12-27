@@ -77,7 +77,7 @@ func TestDetectProjectAndGenerateDockerfile(t *testing.T) {
 		t.Fatalf("generated nextjs Dockerfile must not run slow recursive chown after npm install:\n%s", df)
 	}
 	dfBK, err := GenerateDockerfileWithBuildKit(det, 3000, "", true)
-	if err != nil || !strings.Contains(dfBK, "--mount=type=cache,id=geohost-npm,target=/home/app/.npm") {
+	if err != nil || !strings.Contains(dfBK, "--mount=type=cache,id=geohost-npm-default,target=/home/app/.npm") {
 		t.Fatalf("expected BuildKit npm cache mount, err=%v df=%s", err, dfBK)
 	}
 	if strings.Contains(df, "--omit=dev") {

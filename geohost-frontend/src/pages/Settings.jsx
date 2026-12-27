@@ -21,10 +21,12 @@ export default function Settings() {
 
   const disconnectGH = async () => {
     const res = await fetch('/api/v1/github/disconnect', { method: 'POST', credentials: 'include' })
-    if (res.ok) {
-      setToast({ type: 'success', message: 'GitHub account disconnected.' })
-      loadAll()
+    if (!res.ok) {
+      setToast({ type: 'error', message: 'Failed disconnecting GitHub account.' })
+      return
     }
+    setToast({ type: 'success', message: 'GitHub account disconnected.' })
+    loadAll()
   }
 
   const createToken = async (e) => {
@@ -44,7 +46,11 @@ export default function Settings() {
   }
 
   const revokeToken = async (id) => {
-    await fetch(`/api/v1/tokens/${id}`, { method: 'DELETE', credentials: 'include' })
+    const res = await fetch(`/api/v1/tokens/${id}`, { method: 'DELETE', credentials: 'include' })
+    if (!res.ok) {
+      setToast({ type: 'error', message: 'Failed revoking API token.' })
+      return
+    }
     setToast({ type: 'success', message: 'API token revoked.' })
     loadAll()
   }
@@ -92,18 +98,28 @@ export default function Settings() {
 
           {newPlainToken && (
             <div style={{ background: 'var(--state-live-bg)', border: '1px solid var(--state-live-border)', padding: '12px', borderRadius: 'var(--radius-sm)', marginBottom: '14px', fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
-              <div style={{ color: 'var(--state-live)', fontWeight: 600, marginBottom: '4px' }}>COPY YOUR NEW TOKEN NOW:</div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                <span style={{ color: 'var(--state-live)', fontWeight: 600 }}>COPY YOUR NEW TOKEN NOW:</span>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ padding: '3px 8px', fontSize: '10px' }}
+                  onClick={() => { navigator.clipboard?.writeText(newPlainToken); setToast({ type: 'success', message: 'Token copied to clipboard.' }) }}
+                >
+                  Copy
+                </button>
+              </div>
               <code style={{ wordBreak: 'break-all', color: 'var(--text-primary)' }}>{newPlainToken}</code>
             </div>
           )}
 
-          <form onSubmit={createToken} style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 0.7fr auto', gap: '8px', marginBottom: '16px' }}>
+          <form onSubmit={createToken} style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 0.9fr auto', gap: '8px', marginBottom: '16px' }}>
             <input className="form-input" placeholder="github-actions-prod" value={tokenName} onChange={e => setTokenName(e.target.value)} required />
             <select className="form-input" value={tokenScopes} onChange={e => setTokenScopes(e.target.value)}>
               <option value="deploy,read">deploy + read</option>
               <option value="read">read-only</option>
             </select>
-            <input className="form-input" type="number" min="0" value={expiresDays} onChange={e => setExpiresDays(e.target.value)} title="Expires in days (0 = never)" />
+            <input className="form-input" type="number" min="0" placeholder="Days (0=never)" value={expiresDays} onChange={e => setExpiresDays(e.target.value)} title="Expires in days (0 = never)" />
             <button type="submit" className="btn-primary">Create Token</button>
           </form>
 

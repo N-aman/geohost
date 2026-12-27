@@ -1574,6 +1574,19 @@ export default function ProjectDetail() {
                 onClick={async () => {
                   setWsBusy(true)
                   try {
+                    // Auto-save active buffer before shipping so edits are never silently dropped
+                    if (wsActivePath) {
+                      const saveRes = await fetch(`/api/v1/projects/${project.id}/workspace/file`, {
+                        method: 'PUT', credentials: 'include',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ path: wsActivePath, content: wsContent }),
+                      })
+                      if (!saveRes.ok) {
+                        const se = await saveRes.json().catch(() => ({}))
+                        setToast({ type: 'error', message: se.error || `Failed saving ${wsActivePath} before ship` })
+                        return
+                      }
+                    }
                     const res = await fetch(`/api/v1/projects/${project.id}/workspace/ship`, { method: 'POST', credentials: 'include' })
                     const d = await res.json().catch(() => ({}))
                     if (!res.ok) setToast({ type: 'error', message: d.error || 'Ship failed' })
@@ -2020,8 +2033,19 @@ export default function ProjectDetail() {
               </a>
               <img src={`/api/v1/badge/${project.subdomain}.svg`} alt="GeoHost live badge" style={{ height: '20px' }} />
             </div>
-            <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', background: '#0b0b0a', padding: '10px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', overflowX: 'auto' }}>
-              {`[![GeoHost](https://geohost.site/api/v1/badge/${project.subdomain}.svg)](https://${project.subdomain}.geohost.site)`}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '11px', fontFamily: 'var(--font-mono)', background: '#0b0b0a', padding: '10px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', overflowX: 'auto' }}>
+              <span>{`[![GeoHost](https://geohost.site/api/v1/badge/${project.subdomain}.svg)](https://${project.subdomain}.geohost.site)`}</span>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: '3px 8px', fontSize: '10px', flexShrink: 0 }}
+                onClick={() => {
+                  navigator.clipboard?.writeText(`[![GeoHost](https://geohost.site/api/v1/badge/${project.subdomain}.svg)](https://${project.subdomain}.geohost.site)`)
+                  setToast({ type: 'success', message: 'Badge markdown copied.' })
+                }}
+              >
+                Copy
+              </button>
             </div>
           </div>
 

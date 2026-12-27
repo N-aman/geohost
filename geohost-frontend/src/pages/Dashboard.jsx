@@ -6,23 +6,33 @@ import Toast from '../components/Toast'
 export default function Dashboard() {
   const [projects, setProjects] = useState([])
   const [loading, setLoading] = useState(true)
+  const [loadErr, setLoadErr] = useState('')
   const [toast, setToast] = useState(null)
   const [statusFilter, setStatusFilter] = useState('all')
   const [typeFilter, setTypeFilter] = useState('all')
   const [search, setSearch] = useState('')
 
-  useEffect(() => {
+  const loadProjects = () => {
+    setLoading(true)
+    setLoadErr('')
     fetch('/api/v1/projects', { credentials: 'include' })
-      .then(res => (res.ok ? res.json() : fetch('/my/projects', { credentials: 'include' }).then(r => r.ok ? r.json() : [])))
+      .then(async res => {
+        if (res.ok) return res.json()
+        const fb = await fetch('/my/projects', { credentials: 'include' })
+        if (!fb.ok) throw new Error('Unable to load your projects right now.')
+        return fb.json()
+      })
       .then(data => {
         setProjects(Array.isArray(data) ? data : [])
         setLoading(false)
       })
       .catch(err => {
-        console.error(err)
+        setLoadErr(err.message || 'Network error loading projects.')
         setLoading(false)
       })
-  }, [])
+  }
+
+  useEffect(() => { loadProjects() }, [])
 
   const toggleVisibility = async (project) => {
     const newVisibility = !project.is_public
@@ -113,6 +123,13 @@ export default function Dashboard() {
           </div>
         </div>
       </section>
+
+      {loadErr && (
+        <div className="inst-panel" style={{ marginBottom: '16px', borderColor: 'var(--state-danger-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--state-danger)' }}>{loadErr}</span>
+          <button type="button" className="btn-secondary" onClick={loadProjects}>Retry</button>
+        </div>
+      )}
 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>

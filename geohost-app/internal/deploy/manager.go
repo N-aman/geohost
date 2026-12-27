@@ -784,7 +784,7 @@ func (m *Manager) deployDynamicWorkspace(
 	if _, err := os.Stat(dockerfilePath); os.IsNotExist(err) {
 		useBK := m.Runtime.Capabilities().BuildKitAvailable
 		m.emitLog(deployID, fmt.Sprintf("No Dockerfile found; generating hardened %s Dockerfile (non-root UID 10001, buildkit=%v)...", detected.Framework, useBK))
-		df, err := runtime.GenerateDockerfileWithBuildKit(detected, containerPort, project.StartCommand, useBK)
+		df, err := runtime.GenerateDockerfileForProject(detected, containerPort, project.StartCommand, useBK, project.ID)
 		if err != nil {
 			return err
 		}
@@ -1072,7 +1072,7 @@ func (m *Manager) saveDebugSnapshot(deployID int64, srcDir string) {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return nil
 		}
-		if lower == ".env" || (strings.HasPrefix(lower, ".env.") && lower != ".env.example") {
+		if isSensitiveSnapshotFile(lower) {
 			return nil
 		}
 		if copied+info.Size() > maxSnapBytes {
@@ -1106,6 +1106,58 @@ func (m *Manager) saveDebugSnapshot(deployID int64, srcDir string) {
 		time.Sleep(30 * time.Minute)
 		_ = os.RemoveAll(dir)
 	}(dst)
+}
+
+// isSensitiveSnapshotFile excludes secrets, private keys, and credential files from debug snapshots.
+func isSensitiveSnapshotFile(lower string) bool {
+	if lower == ".env" || (strings.HasPrefix(lower, ".env.") && lower != ".env.example") {
+		return true
+	}
+	if lower == ".npmrc" || lower == ".netrc" || lower == ".pypirc" || lower == "credentials.json" ||
+		strings.HasPrefix(lower, "id_rsa") || strings.HasPrefix(lower, "id_ed25519") {
+		return true
+	}
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".jks"} {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// StartDebugSnapshotReaper removes orphaned debug snapshots older than 30 minutes
+// on startup and periodically (survives process restarts without leaking disk).
+func (m *Manager) StartDebugSnapshotReaper(ctx context.Context) {
+	sweep := func() {
+		root := filepath.Join(m.Cfg.DataDir, "debug-snapshots")
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return
+		}
+		cutoff := time.Now().Add(-30 * time.Minute)
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			full := filepath.Join(root, ent.Name())
+			if fi, err := ent.Info(); err == nil && fi.ModTime().Before(cutoff) {
+				_ = os.RemoveAll(full)
+			}
+		}
+	}
+	go func() {
+		sweep()
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sweep()
+			}
+		}
+	}()
 }
 
 // maybeAutoProvisionStack reads an optional geohost-stack.yaml / stack.yaml in the repo

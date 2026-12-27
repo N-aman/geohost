@@ -45,6 +45,8 @@ type SnapshotManager struct {
 	mu      sync.Mutex
 	rootDir string
 	last    map[int64]SnapshotBenchmarkResult
+	projMu  map[int64]*sync.Mutex
+	slots   map[int]bool
 }
 
 func NewSnapshotManager(dataDir string) *SnapshotManager {
@@ -54,7 +56,40 @@ func NewSnapshotManager(dataDir string) *SnapshotManager {
 	return &SnapshotManager{
 		rootDir: filepath.Join(dataDir, "snapshots"),
 		last:    make(map[int64]SnapshotBenchmarkResult),
+		projMu:  make(map[int64]*sync.Mutex),
+		slots:   make(map[int]bool),
 	}
+}
+
+func (sm *SnapshotManager) projectLock(projectID int64) *sync.Mutex {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	m, ok := sm.projMu[projectID]
+	if !ok {
+		m = &sync.Mutex{}
+		sm.projMu[projectID] = m
+	}
+	return m
+}
+
+func (sm *SnapshotManager) allocSlot(projectID int64) (int, error) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	pref := int(projectID%230) + 10
+	for off := 0; off < 230; off++ {
+		s := 10 + ((pref - 10 + off) % 230)
+		if !sm.slots[s] {
+			sm.slots[s] = true
+			return s, nil
+		}
+	}
+	return 0, fmt.Errorf("no free snapshot netns slots available")
+}
+
+func (sm *SnapshotManager) freeSlot(slot int) {
+	sm.mu.Lock()
+	delete(sm.slots, slot)
+	sm.mu.Unlock()
 }
 
 func (sm *SnapshotManager) LastBenchmark(projectID int64) (SnapshotBenchmarkResult, bool) {
@@ -125,22 +160,27 @@ func fetchHTTPBody(ctx context.Context, url string) (string, error) {
 // HTTP checkpoint/restore round-trip, proving live TCP/HTTP resumes immediately
 // after restore with preserved in-memory request count (hits=1 -> hits=2 -> hits=3).
 func (sm *SnapshotManager) RunRoundTripBenchmark(ctx context.Context, projectID int64) (SnapshotBenchmarkResult, error) {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
+	pmu := sm.projectLock(projectID)
+	pmu.Lock()
+	defer pmu.Unlock()
 
 	if _, err := exec.LookPath("runsc"); err != nil {
 		return SnapshotBenchmarkResult{}, fmt.Errorf("gVisor runsc binary not found on host")
 	}
 	image := "node:20-alpine"
-	sandboxID := fmt.Sprintf("gh-snap-%d-%d", projectID, time.Now().Unix())
+	sandboxID := fmt.Sprintf("gh-snap-%d-%d", projectID, time.Now().UnixNano())
 	work := filepath.Join(sm.rootDir, fmt.Sprintf("bench-%d", projectID))
 	rootfs := filepath.Join(work, "rootfs")
 	ckpt := filepath.Join(work, "ckpt")
 	state := filepath.Join(work, "state")
 
-	// Deterministic isolated /30 subnet per benchmark slot (zero conflict with geohost-apps 172.18.0.0/16)
-	slot := int(projectID%180) + 10
-	nsName := fmt.Sprintf("gh-snap-%d", projectID)
+	// Dynamically allocate a collision-free /30 subnet slot (no projectID % 180 collisions)
+	slot, err := sm.allocSlot(projectID)
+	if err != nil {
+		return SnapshotBenchmarkResult{}, err
+	}
+	defer sm.freeSlot(slot)
+	nsName := fmt.Sprintf("gh-snap-%d-%d", projectID, slot)
 	nsPath := "/var/run/netns/" + nsName
 	vethH := fmt.Sprintf("vghh%d", slot)
 	vethC := fmt.Sprintf("vghc%d", slot)
