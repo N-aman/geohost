@@ -35,8 +35,9 @@ type Proxy struct {
 	Errors  *ErrorRing
 	Assets  *AssetCache
 	Metrics *MetricsRing
-	Canary  *CanaryController
-	Capture *CaptureStore
+	Canary     *CanaryController
+	Capture    *CaptureStore
+	AutoBeacon *AutoBeaconStore
 
 	wakeMu  sync.Mutex
 	waking  map[int64]*wakeCall
@@ -57,9 +58,10 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 		Errors:  NewErrorRing(),
 		Assets:  NewAssetCache(),
 		Metrics: NewMetricsRing(),
-		Canary:  NewCanaryController(),
-		Capture: NewCaptureStore(),
-		waking:  make(map[int64]*wakeCall),
+		Canary:     NewCanaryController(),
+		Capture:    NewCaptureStore(),
+		AutoBeacon: NewAutoBeaconStore(),
+		waking:     make(map[int64]*wakeCall),
 		baseDom: strings.ToLower(strings.TrimSpace(baseDomain)),
 	}
 	// Restore persisted breaker egress/trip state on startup
@@ -72,6 +74,12 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 	if ids, err := database.ListCaptureEnabledProjects(); err == nil {
 		for _, id := range ids {
 			p.Capture.SetEnabled(id, true)
+		}
+	}
+	// Restore persisted one-click auto-beacon toggles
+	if ids, err := database.ListAutoBeaconProjects(); err == nil {
+		for _, id := range ids {
+			p.AutoBeacon.SetEnabled(id, true)
 		}
 	}
 	return p
@@ -249,6 +257,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 7. Reverse proxy with exact egress byte metering, asset caching, opt-in capture, and 4xx/5xx error ring
 	reqStart := time.Now()
+	autoBeaconOn := p.AutoBeacon != nil && p.AutoBeacon.IsEnabled(projectID) && r.Method == http.MethodGet
 	captureOn := p.Capture != nil && p.Capture.IsEnabled(projectID) && r.Header.Get("X-GeoHost-Replay") != "1"
 	var capReqBody string
 	var capReqTrunc bool
@@ -280,9 +289,35 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		req.Host = origHost
 		req.Header.Set("X-Forwarded-Host", origHost)
 		req.Header.Set("X-GeoHost-Track", track)
+		if autoBeaconOn {
+			// Request uncompressed HTML over loopback so injection needs zero CPU decompression;
+			// Cloudflare Tunnel compresses responses at the edge for end users.
+			req.Header.Del("Accept-Encoding")
+		}
 	}
 	rp.ModifyResponse = func(resp *http.Response) error {
 		resp.Header.Set("X-GeoHost-Track", track)
+		if autoBeaconOn && resp.StatusCode == http.StatusOK && resp.Header.Get("Content-Encoding") == "" &&
+			strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+			htmlBody, hErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024+1))
+			if hErr == nil && len(htmlBody) <= 4*1024*1024 {
+				_ = resp.Body.Close()
+				injected, didInject := InjectBeaconHTML(htmlBody, project.Subdomain)
+				if didInject {
+					resp.Header.Set("X-GeoHost-Beacon", "injected")
+				}
+				resp.Body = io.NopCloser(bytes.NewReader(injected))
+				resp.ContentLength = int64(len(injected))
+				resp.Header.Set("Content-Length", strconv.Itoa(len(injected)))
+				resp.Header.Del("Transfer-Encoding")
+			} else if hErr == nil {
+				origB := resp.Body
+				resp.Body = struct {
+					io.Reader
+					io.Closer
+				}{Reader: io.MultiReader(bytes.NewReader(htmlBody), origB), Closer: origB}
+			}
+		}
 		if captureOn {
 			capRespHdr = resp.Header.Clone()
 			ct := strings.ToLower(resp.Header.Get("Content-Type"))

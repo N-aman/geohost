@@ -44,6 +44,7 @@ type APIv1Deps struct {
 	EdgeMetrics *edgeproxy.MetricsRing
 	EdgeCanary  *edgeproxy.CanaryController
 	EdgeCapture *edgeproxy.CaptureStore
+	AutoBeacon  *edgeproxy.AutoBeaconStore
 	DNSPin      *runtime.DNSPinGuard
 	Snapshots   *runtime.SnapshotManager
 }
@@ -929,6 +930,9 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 				sub = strings.Join(parts[2:], "/")
 			}
 			handleProjectWorkspace(deps, w, r, uid, project, sub)
+
+		case "auto-beacon":
+			handleProjectAutoBeacon(deps, w, r, uid, project)
 
 		default:
 			WriteJSONError(w, http.StatusNotFound, "unknown project endpoint")

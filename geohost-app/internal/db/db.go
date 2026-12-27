@@ -282,6 +282,7 @@ func (d *DB) migrate() error {
 		{"notify_webhook_enc", "TEXT NOT NULL DEFAULT ''"},
 		{"last_receipt", "TEXT NOT NULL DEFAULT ''"},
 		{"capture_enabled", "BOOLEAN NOT NULL DEFAULT 0"},
+		{"auto_beacon", "BOOLEAN NOT NULL DEFAULT 0"},
 	}
 	for _, col := range v4ProjectCols {
 		if err := d.ensureColumn("projects", col[0], col[1]); err != nil {

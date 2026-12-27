@@ -159,6 +159,7 @@ func main() {
 		EdgeMetrics: edgeProxy.Metrics,
 		EdgeCanary:  edgeProxy.Canary,
 		EdgeCapture: edgeProxy.Capture,
+		AutoBeacon:  edgeProxy.AutoBeacon,
 		DNSPin:      dnsPin,
 		Snapshots:   snapMgr,
 	}

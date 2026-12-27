@@ -43,6 +43,9 @@ export default function Analytics() {
   const [loading, setLoading] = useState(true)
   const [range, setRange] = useState('30d')
   const [humansOnly, setHumansOnly] = useState(true)
+  const [autoBeacon, setAutoBeacon] = useState(false)
+  const [togglingBeacon, setTogglingBeacon] = useState(false)
+  const [beaconMsg, setBeaconMsg] = useState('')
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -72,6 +75,11 @@ export default function Analytics() {
     fetch(`/api/v1/projects/${projectId}/metrics`, { credentials: 'include' })
       .then(res => (res.ok ? res.json() : null))
       .then(m => setEdgeMetrics(m))
+      .catch(() => {})
+
+    fetch(`/api/v1/projects/${projectId}/auto-beacon`, { credentials: 'include' })
+      .then(res => (res.ok ? res.json() : null))
+      .then(b => b && setAutoBeacon(Boolean(b.enabled)))
       .catch(() => {})
   }, [projectId, range, humansOnly])
 
@@ -285,18 +293,60 @@ export default function Analytics() {
         <HorizontalBreakdown title="Viewport Classes" items={data?.by_viewport || []} emptyText="Embed beacon.js below for viewport sizes." />
       </section>
 
-      {/* Opt-in Behavioral Beacon Snippet */}
+      {/* One-Click Automatic Behavioral Injection */}
       <section>
         <div className="inst-panel">
-          <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--accent-primary)', fontWeight: 700, marginBottom: '6px' }}>
-            OPTIONAL: ENABLE SCROLL DEPTH, DWELL TIME &amp; JS-VERIFIED HUMAN PROOF (~1.2 KB, ZERO COOKIES)
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '8px' }}>
+            <div>
+              <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--accent-primary)', fontWeight: 700, marginBottom: '4px' }}>
+                BEHAVIORAL BEACON (SCROLL DEPTH, DWELL TIME, VIEWPORT &amp; JS-VERIFIED HUMANS)
+              </div>
+              <p style={{ fontSize: '12px', color: 'var(--text-secondary)', margin: 0 }}>
+                Browsers don&apos;t send scroll depth or screen width in HTTP headers, so a ~1.2 KB cookieless script is needed—but you <strong>don&apos;t have to touch your code</strong>. GeoHost injects it automatically at the edge (dynamic apps) or into <code>index.html</code> (static sites) in one click.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={togglingBeacon}
+              className={autoBeacon ? 'btn-danger' : 'btn-primary'}
+              onClick={async () => {
+                setTogglingBeacon(true)
+                setBeaconMsg('')
+                try {
+                  const next = !autoBeacon
+                  const res = await fetch(`/api/v1/projects/${projectId}/auto-beacon`, {
+                    method: 'POST', credentials: 'include',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ enabled: next }),
+                  })
+                  const d = await res.json().catch(() => ({}))
+                  if (res.ok) {
+                    setAutoBeacon(Boolean(d.enabled))
+                    setBeaconMsg(d.enabled ? 'Enabled! Every HTML page load now automatically collects scroll depth, dwell time & JS-verified proof.' : 'Disabled auto-injection.')
+                  } else {
+                    setBeaconMsg(d.error || 'Could not update auto-beacon setting.')
+                  }
+                } finally {
+                  setTogglingBeacon(false)
+                }
+              }}
+            >
+              {togglingBeacon ? 'Updating...' : autoBeacon ? '● Auto-Inject ACTIVE (Disable)' : '⚡ Enable Auto-Inject (1 Click)'}
+            </button>
           </div>
-          <p style={{ fontSize: '12px', color: 'var(--text-secondary)', margin: '0 0 8px' }}>
-            Server-side analytics (bots, AI crawlers, channels, UTMs, bounce rate, entry/exit pages) already run automatically with zero setup. Paste this single tag into your site&apos;s <code>&lt;head&gt;</code> to add scroll depth, active dwell time, viewport class, and verified JS execution:
-          </p>
-          <pre style={{ margin: 0, padding: '10px', background: '#0b0b0a', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', fontFamily: 'var(--font-mono)', fontSize: '11px', overflowX: 'auto' }}>
-            {beaconSnippet}
-          </pre>
+          {beaconMsg && (
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: autoBeacon ? 'var(--state-live)' : 'var(--text-secondary)', marginBottom: '8px' }}>
+              {beaconMsg}
+            </div>
+          )}
+          <details style={{ marginTop: '8px' }}>
+            <summary style={{ cursor: 'pointer', fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-tertiary)' }}>
+              Manual snippet (only if hosting an external page outside GeoHost)
+            </summary>
+            <pre style={{ margin: '8px 0 0', padding: '10px', background: '#0b0b0a', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', fontFamily: 'var(--font-mono)', fontSize: '11px', overflowX: 'auto' }}>
+              {beaconSnippet}
+            </pre>
+          </details>
         </div>
       </section>
     </div>

@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"geohost/internal/db"
+	"geohost/internal/edgeproxy"
 )
 
 const beaconScriptJS = `(function(){
@@ -160,4 +163,66 @@ func BeaconIngestHandler(database *db.DB, secret string) http.HandlerFunc {
 		})
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// handleProjectAutoBeacon lets project owners enable/disable automatic injection
+// of GeoHost's cookieless behavioral beacon in a single click (dynamic apps via
+// Edge Proxy HTML rewrite; static sites via safe idempotent index.html patch).
+func handleProjectAutoBeacon(deps APIv1Deps, w http.ResponseWriter, r *http.Request, uid int64, p *db.ProjectDetail) {
+	if r.Method == http.MethodGet {
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"enabled":      deps.DB.GetProjectAutoBeacon(p.ID),
+			"project_type": p.ProjectType,
+		})
+		return
+	}
+	if r.Method != http.MethodPost {
+		WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if err := deps.DB.SetProjectAutoBeacon(p.ID, req.Enabled); err != nil {
+		WriteJSONError(w, http.StatusInternalServerError, "failed saving auto-beacon setting")
+		return
+	}
+	if deps.AutoBeacon != nil {
+		deps.AutoBeacon.SetEnabled(p.ID, req.Enabled)
+	}
+	if deps.EdgeAssets != nil {
+		deps.EdgeAssets.InvalidateProject(fmt.Sprintf("%d:", p.ID))
+	}
+
+	staticPatched := false
+	if p.ProjectType == "static" && p.StoragePath != "" {
+		idxPath := filepath.Join(deps.Cfg.DataDir, "approved", p.StoragePath, "index.html")
+		if raw, err := os.ReadFile(idxPath); err == nil {
+			var updated []byte
+			var changed bool
+			if req.Enabled {
+				updated, changed = edgeproxy.InjectBeaconHTML(raw, p.Subdomain)
+			} else {
+				updated, changed = edgeproxy.RemoveBeaconHTML(raw, p.Subdomain)
+			}
+			if changed {
+				_ = os.WriteFile(idxPath, updated, 0o644)
+				staticPatched = true
+			}
+		}
+	}
+
+	act := "analytics.auto_beacon_disabled"
+	if req.Enabled {
+		act = "analytics.auto_beacon_enabled"
+	}
+	deps.DB.RecordAuditLog(&p.ID, act, &uid, "type="+p.ProjectType)
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"enabled":        req.Enabled,
+		"static_patched": staticPatched,
+	})
 }

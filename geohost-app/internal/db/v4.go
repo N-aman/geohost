@@ -681,6 +681,42 @@ func (d *DB) ListCaptureEnabledProjects() ([]int64, error) {
 	return ids, nil
 }
 
+// --- One-Click Automatic Behavioral Beacon Injection ---
+
+func (d *DB) SetProjectAutoBeacon(projectID int64, on bool) error {
+	val := 0
+	if on {
+		val = 1
+	}
+	_, err := d.conn.Exec(
+		`UPDATE projects SET auto_beacon = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		val, projectID,
+	)
+	return err
+}
+
+func (d *DB) GetProjectAutoBeacon(projectID int64) bool {
+	var on bool
+	_ = d.conn.QueryRow(`SELECT COALESCE(auto_beacon, 0) FROM projects WHERE id = ?`, projectID).Scan(&on)
+	return on
+}
+
+func (d *DB) ListAutoBeaconProjects() ([]int64, error) {
+	rows, err := d.conn.Query(`SELECT id FROM projects WHERE auto_beacon = 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
 // --- Encrypted Project Notification Webhook ---
 
 func (d *DB) SetProjectNotifyWebhook(projectID int64, encURL string) error {
