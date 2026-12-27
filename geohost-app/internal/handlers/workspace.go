@@ -141,6 +141,9 @@ func handleProjectWorkspace(deps APIv1Deps, w http.ResponseWriter, r *http.Reque
 	}
 
 	switch sub {
+	case "ws":
+		handleWorkspacePTY(deps, w, r, uid, p, wsDir)
+
 	case "files":
 		if r.Method != http.MethodGet {
 			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

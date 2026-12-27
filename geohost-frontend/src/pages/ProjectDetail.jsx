@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import StatusBadge from '../components/StatusBadge'
 import Toast from '../components/Toast'
+import SandboxTerminal from '../components/SandboxTerminal'
 
 export default function ProjectDetail() {
   const { id } = useParams()
@@ -1485,7 +1486,8 @@ export default function ProjectDetail() {
                 <div>Cold Boot: <strong>{snapBench.cold_boot_ms}ms</strong></div>
                 <div>Checkpoint: <strong>{snapBench.checkpoint_ms}ms</strong> ({(snapBench.checkpoint_bytes / (1024 * 1024)).toFixed(2)} MB)</div>
                 <div>Restore: <strong style={{ color: 'var(--state-live)' }}>{snapBench.restore_ms}ms</strong></div>
-                <div>RAM State: <strong style={{ color: snapBench.state_preserved ? 'var(--state-live)' : 'var(--state-danger)' }}>{snapBench.counter_before} → {snapBench.counter_after_now} → {snapBench.counter_after_500ms} ({snapBench.state_preserved ? 'PRESERVED' : 'MISMATCH'})</strong></div>
+                <div>HTTP Resume: <strong style={{ color: snapBench.state_preserved ? 'var(--state-live)' : 'var(--state-danger)' }}>{snapBench.http_before || snapBench.counter_before} → {snapBench.http_after_1 || snapBench.counter_after_now} → {snapBench.http_after_2 || snapBench.counter_after_500ms} ({snapBench.state_preserved ? 'PRESERVED' : 'MISMATCH'})</strong></div>
+                {snapBench.network_mode && <div style={{ gridColumn: '1 / -1', color: 'var(--text-tertiary)' }}>Network: {snapBench.network_mode}</div>}
               </div>
             )}
           </div>
@@ -1614,44 +1616,7 @@ export default function ProjectDetail() {
                 />
               </div>
 
-              <div className="inst-panel" style={{ padding: '10px' }}>
-                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-tertiary)', fontWeight: 700, marginBottom: '6px' }}>
-                  EPHEMERAL gVisor SANDBOX TERMINAL (runsc · --network=none · --read-only · 192 MB RAM)
-                </div>
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault()
-                    const cmd = wsCmd.trim()
-                    if (!cmd) return
-                    setWsCmd('')
-                    setWsBusy(true)
-                    try {
-                      const res = await fetch(`/api/v1/projects/${project.id}/workspace/exec`, {
-                        method: 'POST', credentials: 'include',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ command: cmd }),
-                      })
-                      const d = await res.json().catch(() => ({}))
-                      setWsTerm(prev => [...prev.slice(-15), { cmd, ...d }])
-                    } finally { setWsBusy(false) }
-                  }}
-                  style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}
-                >
-                  <input className="form-input" placeholder="ls -la && node -v" value={wsCmd} onChange={e => setWsCmd(e.target.value)} style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: '11px' }} />
-                  <button type="submit" disabled={wsBusy} className="btn-secondary">Run</button>
-                </form>
-                <div style={{ background: '#0b0b0a', borderRadius: 'var(--radius-sm)', padding: '8px', fontFamily: 'var(--font-mono)', fontSize: '11px', maxHeight: '180px', overflowY: 'auto' }}>
-                  {wsTerm.length === 0 ? (
-                    <span style={{ color: 'var(--text-tertiary)' }}>Run any command safely against /workspace (read-only mount inside gVisor).</span>
-                  ) : wsTerm.map((t, i) => (
-                    <div key={i} style={{ marginBottom: '8px' }}>
-                      <div style={{ color: 'var(--accent-primary)' }}>$ {t.cmd} <span style={{ color: 'var(--text-tertiary)', fontSize: '10px' }}>({t.runtime} · exit {t.exit_code} · {t.duration_ms}ms)</span></div>
-                      {t.stdout && <pre style={{ margin: '2px 0 0', whiteSpace: 'pre-wrap' }}>{t.stdout}</pre>}
-                      {t.stderr && <pre style={{ margin: '2px 0 0', color: 'var(--state-danger)', whiteSpace: 'pre-wrap' }}>{t.stderr}</pre>}
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <SandboxTerminal projectId={project.id} />
             </div>
           </div>
         </div>
