@@ -51,4 +51,14 @@ func TestClassifyTrafficAndMarketChannels(t *testing.T) {
 	if loc := ExtractPrimaryLocale("hi-IN,hi;q=0.9,en-US;q=0.8"); loc != "hi-IN" {
 		t.Fatalf("expected hi-IN, got %s", loc)
 	}
+	for _, skip := range []string{"/api/quote", "/api/logs?n=20", "/_next/static/css/abc.css", "/favicon.ico", "/assets/index.js", "/robots.txt", "/data.json"} {
+		if IsTrackablePageviewPath(skip) {
+			t.Fatalf("expected %q to be excluded from pageviews", skip)
+		}
+	}
+	for _, keep := range []string{"/", "/pricing", "/docs/getting-started", "/?utm_source=twitter"} {
+		if !IsTrackablePageviewPath(keep) {
+			t.Fatalf("expected %q to be tracked as a pageview", keep)
+		}
+	}
 }

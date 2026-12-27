@@ -58,6 +58,10 @@ func (c *Collector) Track(in EventInput) {
 	if in.ProjectID <= 0 {
 		return
 	}
+	// Only count real page navigations; skip /api/* polling, /_next/* bundles, and static assets.
+	if !IsTrackablePageviewPath(in.Path) {
+		return
+	}
 
 	now := time.Now().UTC()
 	visitorHash := c.hashVisitor(in.IP, in.UserAgent, in.ProjectID, now)

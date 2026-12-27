@@ -195,6 +195,42 @@ func containsAny(s string, subs ...string) bool {
 	return false
 }
 
+// IsTrackablePageviewPath filters out background API polling, framework asset bundles,
+// and static files so pageview analytics only count genuine document/page visits.
+func IsTrackablePageviewPath(rawPath string) bool {
+	p := strings.ToLower(strings.TrimSpace(rawPath))
+	if p == "" {
+		return true
+	}
+	if idx := strings.Index(p, "?"); idx >= 0 {
+		p = p[:idx]
+	}
+	// Exclude API endpoints, Next/Nuxt/Vite internal asset paths, and Cloudflare RUM
+	for _, prefix := range []string{"/api/", "/_next/", "/__next", "/_nuxt/", "/cdn-cgi/", "/assets/", "/static/", "/.well-known/"} {
+		if strings.HasPrefix(p, prefix) || p == strings.TrimSuffix(prefix, "/") {
+			return false
+		}
+	}
+	// Exclude common metadata / probe files
+	switch p {
+	case "/favicon.ico", "/robots.txt", "/sitemap.xml", "/manifest.json", "/site.webmanifest", "/sw.js", "/healthz", "/health":
+		return false
+	}
+	// Exclude static asset extensions
+	for _, ext := range []string{
+		".js", ".mjs", ".cjs", ".css", ".map",
+		".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".avif", ".bmp",
+		".woff", ".woff2", ".ttf", ".otf", ".eot",
+		".json", ".xml", ".txt", ".wasm", ".pdf",
+		".mp4", ".webm", ".mp3", ".ogg", ".zip", ".gz",
+	} {
+		if strings.HasSuffix(p, ext) {
+			return false
+		}
+	}
+	return true
+}
+
 // ExtractPrimaryLocale parses the top language tag from Accept-Language (e.g. "en-US,en;q=0.9" -> "en-US").
 func ExtractPrimaryLocale(acceptLang string) string {
 	if strings.TrimSpace(acceptLang) == "" {
