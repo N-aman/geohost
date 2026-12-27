@@ -30,4 +30,26 @@ func TestAssetCache(t *testing.T) {
 	if _, ok := c.Get("1:/_next/static/css/ok.css"); ok {
 		t.Fatalf("expected asset to be evicted on invalidate")
 	}
+
+	// Auto-ETag generation + RFC 9110 If-None-Match matching
+	c.Set("1:/_next/static/js/app.js", []byte("console.log(1)"), "application/javascript", "public, immutable", "")
+	auto, ok := c.Get("1:/_next/static/js/app.js")
+	if !ok || auto.etag == "" {
+		t.Fatalf("expected auto-generated ETag, got ok=%v etag=%q", ok, auto.etag)
+	}
+	if !MatchesIfNoneMatch(auto.etag, auto.etag) {
+		t.Fatalf("expected exact ETag match")
+	}
+	if !MatchesIfNoneMatch("W/"+auto.etag, auto.etag) {
+		t.Fatalf("expected weak ETag match")
+	}
+	if !MatchesIfNoneMatch(`"other", `+auto.etag, auto.etag) {
+		t.Fatalf("expected comma-separated ETag match")
+	}
+	if !MatchesIfNoneMatch("*", auto.etag) {
+		t.Fatalf("expected wildcard ETag match")
+	}
+	if MatchesIfNoneMatch(`"nope"`, auto.etag) {
+		t.Fatalf("expected non-matching ETag to return false")
+	}
 }

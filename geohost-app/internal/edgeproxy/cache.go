@@ -1,6 +1,8 @@
 package edgeproxy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +86,10 @@ func (c *AssetCache) Set(key string, body []byte, contentType, cacheControl, eta
 		c.entries = make(map[string]cachedAsset)
 		c.total = 0
 	}
+	if etag == "" {
+		sum := sha256.Sum256(copied)
+		etag = `"` + hex.EncodeToString(sum[:8]) + `"`
+	}
 	c.entries[key] = cachedAsset{
 		body:         copied,
 		contentType:  contentType,
@@ -92,6 +98,30 @@ func (c *AssetCache) Set(key string, body []byte, contentType, cacheControl, eta
 		expiresAt:    time.Now().Add(edgeCacheTTL),
 	}
 	c.total += int64(len(copied))
+}
+
+// MatchesIfNoneMatch implements RFC 9110 weak ETag comparison for conditional GET 304 responses.
+func MatchesIfNoneMatch(ifNoneMatch, etag string) bool {
+	ifNoneMatch = strings.TrimSpace(ifNoneMatch)
+	etag = strings.TrimSpace(etag)
+	if ifNoneMatch == "" || etag == "" {
+		return false
+	}
+	if ifNoneMatch == "*" {
+		return true
+	}
+	norm := func(v string) string {
+		v = strings.TrimSpace(v)
+		v = strings.TrimPrefix(v, "W/")
+		return v
+	}
+	target := norm(etag)
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		if norm(part) == target || strings.TrimSpace(part) == "*" {
+			return true
+		}
+	}
+	return false
 }
 
 // InvalidateProject drops all cached assets belonging to projectID.

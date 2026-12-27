@@ -16,6 +16,7 @@ import (
 	"io"
 	"log"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"geohost/internal/breaker"
@@ -42,9 +44,10 @@ type Proxy struct {
 	Capture    *CaptureStore
 	AutoBeacon *AutoBeaconStore
 
-	wakeMu  sync.Mutex
-	waking  map[int64]*wakeCall
-	baseDom string
+	transport *http.Transport
+	wakeMu    sync.Mutex
+	waking    map[int64]*wakeCall
+	baseDom   string
 }
 
 type wakeCall struct {
@@ -52,20 +55,42 @@ type wakeCall struct {
 	err  error
 }
 
+// newPooledTransport builds a shared loopback-tuned HTTP transport with keepalive
+// connection reuse so dynamic requests avoid per-request socket/dial overhead.
+func newPooledTransport() *http.Transport {
+	dialer := &net.Dialer{
+		Timeout:   3 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	return &http.Transport{
+		Proxy:                 nil, // Direct loopback only; never route through HTTP_PROXY
+		DialContext:           dialer.DialContext,
+		ForceAttemptHTTP2:     false,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   64,
+		MaxConnsPerHost:       128,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
 func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *runtime.TunnelHub, baseDomain string) *Proxy {
 	p := &Proxy{
-		DB:      database,
-		Runtime: rt,
-		Breaker: brk,
-		Tunnels: tunnels,
-		Errors:  NewErrorRing(),
-		Assets:  NewAssetCache(),
-		Metrics: NewMetricsRing(),
+		DB:         database,
+		Runtime:    rt,
+		Breaker:    brk,
+		Tunnels:    tunnels,
+		Errors:     NewErrorRing(),
+		Assets:     NewAssetCache(),
+		Metrics:    NewMetricsRing(),
 		Canary:     NewCanaryController(),
 		Capture:    NewCaptureStore(),
 		AutoBeacon: NewAutoBeaconStore(),
+		transport:  newPooledTransport(),
 		waking:     make(map[int64]*wakeCall),
-		baseDom: strings.ToLower(strings.TrimSpace(baseDomain)),
+		baseDom:    strings.ToLower(strings.TrimSpace(baseDomain)),
 	}
 	// Restore persisted breaker egress/trip state on startup
 	if seeds, err := database.ListAllBreakerSeeds(); err == nil {
@@ -253,8 +278,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("ETag", item.etag)
 			}
 			w.Header().Set("X-GeoHost-Track", track)
-			w.Header().Set("X-GeoHost-Edge-Cache", "HIT")
 			ApplyResponseHardening(w.Header())
+			if MatchesIfNoneMatch(r.Header.Get("If-None-Match"), item.etag) {
+				w.Header().Set("X-GeoHost-Edge-Cache", "HIT-304")
+				w.WriteHeader(http.StatusNotModified)
+				if p.Metrics != nil {
+					p.Metrics.Record(projectID, r.URL.Path, http.StatusNotModified, 0, 0, true, true)
+				}
+				return
+			}
+			w.Header().Set("X-GeoHost-Edge-Cache", "HIT")
 			w.WriteHeader(http.StatusOK)
 			n, _ := w.Write(item.body)
 			if p.Metrics != nil {
@@ -292,6 +325,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var capRespHdr http.Header
 	cw := &countingWriter{ResponseWriter: w}
 	rp := httputil.NewSingleHostReverseProxy(targetURL)
+	if p.transport != nil {
+		rp.Transport = p.transport
+	}
 	// Flush immediately so SSE (text/event-stream) and AI token streams never stall in buffers.
 	rp.FlushInterval = -1
 	origDirector := rp.Director
@@ -309,7 +345,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	rp.ModifyResponse = func(resp *http.Response) error {
 		resp.Header.Set("X-GeoHost-Track", track)
-		resp.Header.Set("X-Request-Id", reqID)
+		// Avoid duplicating X-Request-Id since httputil copies resp.Header via Add onto w.Header().
+		resp.Header.Del("X-Request-Id")
 		ApplyResponseHardening(resp.Header)
 		if autoBeaconOn && resp.StatusCode == http.StatusOK && resp.Header.Get("Content-Encoding") == "" &&
 			strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
@@ -382,11 +419,42 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
-	rp.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
+	var lastProxyErr error
+	shouldRetry := false
+	rp.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
+		lastProxyErr = proxyErr
+		if !shouldRetry && isTransientDialErr(proxyErr) && isIdempotentMethod(req.Method) {
+			shouldRetry = true
+			return
+		}
 		cw.status = http.StatusBadGateway
-		http.Error(rw, "upstream unreachable: "+proxyErr.Error(), http.StatusBadGateway)
+		rw.Header().Set("X-GeoHost-Edge-Error", "upstream_unreachable")
+		http.Error(rw, "upstream unreachable", http.StatusBadGateway)
 	}
 	rp.ServeHTTP(cw, r)
+	if shouldRetry && lastProxyErr != nil {
+		// Cold-start / restart wake race: briefly wait for TCP readiness (and kick container
+		// start if Docker stopped it behind our back) before retrying the idempotent request once.
+		log.Printf("edgeproxy: transient dial error for project %d port %d (%v); waiting for upstream readiness...", projectID, targetPort, lastProxyErr)
+		if project.RuntimeContainerID != "" && p.Runtime != nil && track == "stable" {
+			_ = p.Runtime.StartContainer(r.Context(), project.RuntimeContainerID)
+		}
+		if waitPortReady(r.Context(), targetPort, 6*time.Second) {
+			shouldRetry = false
+			lastProxyErr = nil
+			cw.status = 0
+			rp.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
+				cw.status = http.StatusBadGateway
+				rw.Header().Set("X-GeoHost-Edge-Error", "upstream_unreachable")
+				http.Error(rw, "upstream unreachable", http.StatusBadGateway)
+			}
+			rp.ServeHTTP(cw, r)
+		} else {
+			cw.status = http.StatusBadGateway
+			w.Header().Set("X-GeoHost-Edge-Error", "upstream_wake_timeout")
+			http.Error(w, "upstream waking timeout", http.StatusBadGateway)
+		}
+	}
 
 	// Record anonymized 4xx/5xx error metadata + bounded real-time latency/path metrics
 	sent := atomic.LoadInt64(&cw.bytes)
@@ -583,4 +651,68 @@ func ApplyResponseHardening(h http.Header) {
 	if h.Get("Permissions-Policy") == "" {
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
 	}
+}
+
+func isIdempotentMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+}
+
+func isTransientDialErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if err == io.EOF {
+		return true
+	}
+	var sysErr syscall.Errno
+	if ok := asErrno(err, &sysErr); ok {
+		if sysErr == syscall.ECONNREFUSED || sysErr == syscall.ECONNRESET {
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection reset by peer") ||
+		strings.Contains(msg, "eof")
+}
+
+func asErrno(err error, target *syscall.Errno) bool {
+	for err != nil {
+		if se, ok := err.(syscall.Errno); ok {
+			*target = se
+			return true
+		}
+		u, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			return false
+		}
+		err = u.Unwrap()
+	}
+	return false
+}
+
+func waitPortReady(ctx context.Context, port int, maxWait time.Duration) bool {
+	if port <= 0 {
+		return false
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	deadline := time.Now().Add(maxWait)
+	backoff := 50 * time.Millisecond
+	dialer := net.Dialer{Timeout: 250 * time.Millisecond}
+	for time.Now().Before(deadline) {
+		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		if err == nil {
+			_ = conn.Close()
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(backoff):
+		}
+		if backoff < 400*time.Millisecond {
+			backoff *= 2
+		}
+	}
+	return false
 }

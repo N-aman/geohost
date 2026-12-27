@@ -1,10 +1,15 @@
 package edgeproxy
 
 import (
+	"context"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestEnsureRequestID(t *testing.T) {
@@ -91,5 +96,34 @@ func TestCircuitBreakerEscapesHTML(t *testing.T) {
 	}
 	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("expected hardening headers on circuit breaker response")
+	}
+}
+
+func TestLoop2RetryAndPoolingHelpers(t *testing.T) {
+	tr := newPooledTransport()
+	if tr.MaxIdleConnsPerHost < 32 || tr.Proxy != nil {
+		t.Fatalf("expected tuned loopback keepalive transport without proxy")
+	}
+	if !isTransientDialErr(errors.New("dial tcp 127.0.0.1:12345: connect: connection refused")) {
+		t.Fatalf("expected connection refused classified as transient")
+	}
+	if !isTransientDialErr(io.EOF) {
+		t.Fatalf("expected EOF classified as transient")
+	}
+	if isTransientDialErr(errors.New("tls handshake certificate invalid")) {
+		t.Fatalf("expected TLS error not classified as transient")
+	}
+	if !isIdempotentMethod(http.MethodGet) || isIdempotentMethod(http.MethodPost) {
+		t.Fatalf("unexpected idempotent classification")
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if !waitPortReady(context.Background(), port, 500*time.Millisecond) {
+		t.Fatalf("expected listening loopback port %d to be ready", port)
 	}
 }
