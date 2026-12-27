@@ -526,7 +526,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if project.RuntimeContainerID != "" && p.Runtime != nil && track == "stable" {
 				_ = p.Runtime.StartContainer(r.Context(), project.RuntimeContainerID)
 			}
-			if waitPortReady(r.Context(), targetPort, 6*time.Second) {
+			if waitPortReady(r.Context(), targetPort, 15*time.Second) {
 				p.CrashLoop.RecordSuccess(projectID)
 				shouldRetry = false
 				lastProxyErr = nil
@@ -883,10 +883,11 @@ func waitPortReady(ctx context.Context, port int, maxWait time.Duration) bool {
 		},
 	}
 	for time.Now().Before(deadline) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err == nil {
 			resp, derr := client.Do(req)
 			if derr == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 				_ = resp.Body.Close()
 				return true
 			}

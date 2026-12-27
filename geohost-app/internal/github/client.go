@@ -26,10 +26,26 @@ const (
 )
 
 type Client struct {
-	ClientID     string
-	ClientSecret string
-	RedirectURL  string
-	HTTP         *http.Client
+	ClientID      string
+	ClientSecret  string
+	RedirectURL   string
+	APIBaseURL    string // optional override for tests (defaults to https://api.github.com)
+	OAuthTokenURL string // optional override for tests (defaults to https://github.com/login/oauth/access_token)
+	HTTP          *http.Client
+}
+
+func (c *Client) baseURL() string {
+	if c != nil && c.APIBaseURL != "" {
+		return strings.TrimRight(c.APIBaseURL, "/")
+	}
+	return apiBaseURL
+}
+
+func (c *Client) tokenURL() string {
+	if c != nil && c.OAuthTokenURL != "" {
+		return c.OAuthTokenURL
+	}
+	return oauthTokURL
 }
 
 func NewClient(clientID, clientSecret, redirectURL string) *Client {
@@ -63,7 +79,7 @@ func (c *Client) ExchangeCode(ctx context.Context, code string) (string, error) 
 	form.Set("code", code)
 	form.Set("redirect_uri", c.RedirectURL)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, oauthTokURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenURL(), strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", err
 	}
@@ -222,7 +238,7 @@ func (c *Client) doAPI(ctx context.Context, token, method, path string, body any
 		}
 		rdr = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, apiBaseURL+path, rdr)
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL()+path, rdr)
 	if err != nil {
 		return err
 	}
