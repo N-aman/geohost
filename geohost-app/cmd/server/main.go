@@ -79,6 +79,7 @@ func main() {
 	deployer.StartEgressReconciler(reaperCtx)
 	deployer.StartCronScheduler(reaperCtx)
 	debugMgr.StartReaper(reaperCtx)
+	database.StartRetentionScheduler(reaperCtx, db.DefaultRetentionPolicy())
 
 	mux := http.NewServeMux()
 
@@ -86,6 +87,15 @@ func main() {
 	mux.HandleFunc("/healthz", handlers.HealthzHandler(database))
 	// Caddy On-Demand TLS "ask" endpoint (returns 200 only for verified + approved domains)
 	mux.HandleFunc("/internal/verify-custom-domain", handlers.VerifyCustomDomainAskHandler(database, cfg.BaseDomain))
+	// Prometheus metrics (loopback-only or Bearer $GEOHOST_METRICS_TOKEN; admin-auth mirror below)
+	metricsDeps := handlers.MetricsDeps{
+		DB:          database,
+		DBPath:      cfg.DBPath,
+		DataDir:     cfg.DataDir,
+		EdgeMetrics: edgeProxy.Metrics,
+		CrashLoop:   edgeProxy.CrashLoop,
+	}
+	mux.HandleFunc("/internal/metrics", handlers.InternalPrometheusHandler(metricsDeps))
 
 	// 1. Internal Subdomain & Custom-Domain Resolution for Nginx auth_request
 	mux.HandleFunc("/resolve", handlers.ResolveHandler(handlers.ResolveDeps{
@@ -216,6 +226,7 @@ func main() {
 	mux.HandleFunc("/admin/audit-logs", handlers.RequireAdmin(database, handlers.ListAuditLogsHandler(adminDeps)))
 	mux.HandleFunc("/admin/system-health", handlers.RequireAdmin(database, handlers.SystemHealthHandler(adminDeps)))
 	mux.HandleFunc("/admin/analytics", handlers.RequireAdmin(database, handlers.AdminAnalyticsHandler(database)))
+	mux.HandleFunc("/admin/metrics", handlers.RequireAdmin(database, handlers.AdminPrometheusHandler(metricsDeps)))
 	mux.HandleFunc("/admin/cluster", handlers.RequireAdmin(database, handlers.AdminClusterHandler(clusterReg, runtimeMgr, cfg.DataDir)))
 	mux.HandleFunc("/admin/docker-prune", handlers.RequireAdmin(database, handlers.DockerPruneHandler(adminDeps)))
 	mux.HandleFunc("/admin/dynamic-inspect", handlers.RequireAdmin(database, handlers.DynamicInspectHandler(adminDeps)))

@@ -172,6 +172,37 @@ func (mr *MetricsRing) Snapshot(projectID int64) ProjectMetrics {
 	return out
 }
 
+func (mr *MetricsRing) AggregateAll() ProjectMetrics {
+	out := ProjectMetrics{TopPaths: []PathMetric{}}
+	if mr == nil {
+		return out
+	}
+	mr.mu.RLock()
+	defer mr.mu.RUnlock()
+	for _, list := range mr.buckets {
+		for _, s := range list {
+			out.TotalRequests++
+			out.BytesOut += s.bytes
+			switch {
+			case s.status >= 500:
+				out.Status5xx++
+			case s.status >= 400:
+				out.Status4xx++
+			case s.status >= 300:
+				out.Status3xx++
+			default:
+				out.Status2xx++
+			}
+			if s.cacheHit {
+				out.CacheHits++
+			} else if IsCacheableAsset(s.path, "") {
+				out.CacheMisses++
+			}
+		}
+	}
+	return out
+}
+
 func percentile(sorted []int64, p int) int64 {
 	if len(sorted) == 0 {
 		return 0
