@@ -418,7 +418,16 @@ func (d *DB) SetProjectActiveRelease(projectID, deploymentID int64, releasePath,
 	if _, err := tx.Exec(`UPDATE deployments SET is_active = 0 WHERE project_id = ?`, projectID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE deployments SET is_active = 1, status = 'live', finished_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ?`, deploymentID, projectID); err != nil {
+	if _, err := tx.Exec(
+		`UPDATE deployments SET is_active = 1, status = 'live',
+		 release_path = COALESCE(NULLIF(?,''), release_path),
+		 file_size_bytes = CASE WHEN ? > 0 THEN ? ELSE file_size_bytes END,
+		 scan_score = CASE WHEN ? > 0 THEN ? ELSE scan_score END,
+		 scan_report = COALESCE(NULLIF(?,''), scan_report),
+		 finished_at = CURRENT_TIMESTAMP
+		 WHERE id = ? AND project_id = ?`,
+		releasePath, fileSize, fileSize, scanScore, scanScore, scanReport, deploymentID, projectID,
+	); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(
