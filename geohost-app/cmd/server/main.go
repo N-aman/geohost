@@ -65,6 +65,7 @@ func main() {
 	breakerMgr := breaker.NewManager()
 	tunnelHub := runtime.NewTunnelHub()
 	debugMgr := runtime.NewDebugShellManager(runtimeMgr)
+	dnsPin := runtime.NewDNSPinGuard()
 	edgeProxy := edgeproxy.New(database, runtimeMgr, breakerMgr, tunnelHub, cfg.BaseDomain)
 
 	// Background Scale-to-Zero idle container reaper + DNS-drift egress reconciler + Debug Shell TTL reaper
@@ -153,6 +154,8 @@ func main() {
 		EdgeErrors:  edgeProxy.Errors,
 		EdgeAssets:  edgeProxy.Assets,
 		EdgeMetrics: edgeProxy.Metrics,
+		EdgeCanary:  edgeProxy.Canary,
+		DNSPin:      dnsPin,
 	}
 	v4Deps := handlers.V4Deps{
 		API:     apiDeps,
@@ -165,6 +168,7 @@ func main() {
 	mux.HandleFunc("/api/v1/tunnel/list", handlers.RequireAPIAuth(database, "read", handlers.TunnelListHandler(v4Deps)))
 	mux.HandleFunc("/api/v1/capabilities", handlers.CapabilitiesHandler(apiDeps))
 	mux.HandleFunc("/api/v1/badge/", handlers.PublicBadgeHandler(database))
+	mux.HandleFunc("/api/v1/receipt/", handlers.PublicReceiptHandler(database))
 	mux.HandleFunc("/api/v1/deploy/archive", handlers.UploadHandler(handlers.UploadDeps{
 		DB:                database,
 		DataDir:           cfg.DataDir,

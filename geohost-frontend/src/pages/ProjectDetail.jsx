@@ -23,6 +23,9 @@ export default function ProjectDetail() {
   const [notifyURL, setNotifyURL] = useState('')
   const [missingOptCount, setMissingOptCount] = useState(0)
   const [edgeMetrics, setEdgeMetrics] = useState(null)
+  const [canaryHealth, setCanaryHealth] = useState(null)
+  const [egressCheckHost, setEgressCheckHost] = useState('')
+  const [egressCheckRes, setEgressCheckRes] = useState(null)
   const [rotateDraft, setRotateDraft] = useState({})
   const [rotating, setRotating] = useState(false)
   const [domains, setDomains] = useState([])
@@ -135,6 +138,10 @@ export default function ProjectDetail() {
         setBackups(svd.backups || [])
       }
       if (prRes.ok) setPreviews(await prRes.json())
+      fetch(`/api/v1/projects/${id}/canary-health`, { credentials: 'include' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => d && setCanaryHealth(d))
+        .catch(() => {})
     } catch (err) {
       setToast({ type: 'error', message: err.message })
     } finally {
@@ -905,6 +912,28 @@ export default function ProjectDetail() {
               </div>
               <div><button type="submit" className="btn-primary">Save &amp; Apply Guardrails</button></div>
             </form>
+            <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--border-subtle)' }}>
+              <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', marginBottom: '6px' }}>ZERO-TRUST DNS-PINNING SIMULATOR (BLOCKS RAW IPS, IMDS &amp; DNS REBINDING)</div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <input className="form-input" placeholder="api.stripe.com or 169.254.169.254" value={egressCheckHost} onChange={e => setEgressCheckHost(e.target.value)} style={{ flex: 1, minWidth: '220px', fontFamily: 'var(--font-mono)' }} />
+                <button type="button" className="btn-secondary" onClick={async () => {
+                  if (!egressCheckHost.trim()) return
+                  const res = await fetch(`/api/v1/projects/${project.id}/egress-check`, {
+                    method: 'POST', credentials: 'include',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ domain: egressCheckHost.trim() }),
+                  })
+                  if (res.ok) setEgressCheckRes(await res.json())
+                }}>Test Egress Policy</button>
+              </div>
+              {egressCheckRes && (
+                <div style={{ marginTop: '8px', fontFamily: 'var(--font-mono)', fontSize: '11px', padding: '8px 10px', background: '#0b0b0a', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)' }}>
+                  <strong style={{ color: egressCheckRes.action === 'allow' ? 'var(--state-live)' : 'var(--state-danger)' }}>{egressCheckRes.action.toUpperCase()}</strong>
+                  {' · '}{egressCheckRes.domain}{' — '}{egressCheckRes.reason}
+                  {egressCheckRes.pinned_ips?.length > 0 && <span style={{ color: 'var(--text-tertiary)' }}> (pinned: {egressCheckRes.pinned_ips.join(', ')})</span>}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Canary Traffic Splitting */}
@@ -928,6 +957,15 @@ export default function ProjectDetail() {
                 <button onClick={() => handleSetCanary()} disabled={!canaryDepId} className="btn-primary">Enable Canary</button>
                 {systems?.canary_weight > 0 && <button onClick={() => handleSetCanary(0)} className="btn-danger">Disable ({systems.canary_weight}%)</button>}
               </div>
+              {canaryHealth && (
+                <div style={{ marginTop: '10px', fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', background: '#0b0b0a', padding: '8px 10px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)' }}>
+                  Auto-Rollback Guard: 5xx &gt; <strong>{canaryHealth.max_error_budget_pct}%</strong> (min N={canaryHealth.min_sample_size}) ·
+                  Stable: <strong>{canaryHealth.stable_requests} req / {canaryHealth.stable_5xx} 5xx</strong> ·
+                  Canary: <strong>{canaryHealth.canary_requests} req / {canaryHealth.canary_5xx} 5xx</strong> ·
+                  Read-Only Shadow: <strong>{canaryHealth.shadow_requests} req ({canaryHealth.shadow_avg_ms}ms avg)</strong>
+                  {canaryHealth.auto_rolled_back && <span style={{ color: 'var(--state-danger)', marginLeft: '8px', fontWeight: 700 }}>● AUTO-ROLLED BACK</span>}
+                </div>
+              )}
             </div>
           )}
 
@@ -1344,6 +1382,9 @@ export default function ProjectDetail() {
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '14px' }}>
               <a href={`/api/v1/projects/${project.id}/export`} className="btn-primary">
                 ↓ Export Portable Stack (.zip)
+              </a>
+              <a href={`/api/v1/receipt/${project.subdomain}`} target="_blank" rel="noreferrer" className="btn-secondary">
+                Signed Build Receipt (Ed25519) ↗
               </a>
               <img src={`/api/v1/badge/${project.subdomain}.svg`} alt="GeoHost live badge" style={{ height: '20px' }} />
             </div>

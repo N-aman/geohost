@@ -74,3 +74,15 @@ func (m *Manager) PruneProjectImages(ctx context.Context, projectID int64, keepC
 	}
 	return removed, nil
 }
+
+// ImageDigest returns the immutable content-addressed SHA-256 digest ID for a local Docker image tag.
+func (m *Manager) ImageDigest(ctx context.Context, imageTag string) string {
+	if !m.caps.DockerAvailable || strings.TrimSpace(imageTag) == "" {
+		return ""
+	}
+	out, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", imageTag).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}

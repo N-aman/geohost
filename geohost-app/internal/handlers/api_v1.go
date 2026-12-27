@@ -42,6 +42,8 @@ type APIv1Deps struct {
 	EdgeErrors  *edgeproxy.ErrorRing
 	EdgeAssets  *edgeproxy.AssetCache
 	EdgeMetrics *edgeproxy.MetricsRing
+	EdgeCanary  *edgeproxy.CanaryController
+	DNSPin      *runtime.DNSPinGuard
 }
 
 // HealthzHandler reports service health.
@@ -729,6 +731,61 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 
 		case "export":
 			handleProjectExport(deps, w, r, project)
+
+		case "canary-health":
+			if r.Method != http.MethodGet {
+				WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			if deps.EdgeCanary == nil {
+				WriteJSON(w, http.StatusOK, edgeproxy.CanaryHealth{ProjectID: project.ID, MinSampleSize: 50, MaxErrorBudgetPct: 5.0})
+				return
+			}
+			WriteJSON(w, http.StatusOK, deps.EdgeCanary.Snapshot(project.ID))
+
+		case "egress-audit":
+			if r.Method != http.MethodGet {
+				WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			sysCfg, _ := deps.DB.GetSystemsConfig(project.ID)
+			mode := "open"
+			var allow []string
+			if sysCfg != nil {
+				mode = sysCfg.EgressMode
+				allow = splitAllowlist(sysCfg.EgressAllowlist)
+			}
+			if deps.DNSPin == nil {
+				WriteJSON(w, http.StatusOK, runtime.DNSPinReport{Mode: mode, Allowlist: allow, PinnedEntries: []runtime.PinnedEntry{}, RecentEvents: []runtime.EgressAuditEvent{}})
+				return
+			}
+			WriteJSON(w, http.StatusOK, deps.DNSPin.Report(project.ID, mode, allow))
+
+		case "egress-check":
+			if r.Method != http.MethodPost {
+				WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			var req struct {
+				Domain string `json:"domain"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+				WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
+				return
+			}
+			sysCfg, _ := deps.DB.GetSystemsConfig(project.ID)
+			mode := "open"
+			var allow []string
+			if sysCfg != nil {
+				mode = sysCfg.EgressMode
+				allow = splitAllowlist(sysCfg.EgressAllowlist)
+			}
+			if deps.DNSPin == nil {
+				WriteJSONError(w, http.StatusServiceUnavailable, "dns pinning guard unavailable")
+				return
+			}
+			ev := deps.DNSPin.CheckAndPin(r.Context(), project.ID, mode, allow, req.Domain)
+			WriteJSON(w, http.StatusOK, ev)
 
 		case "errors":
 			if r.Method == http.MethodDelete {

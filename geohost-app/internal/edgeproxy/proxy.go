@@ -35,6 +35,7 @@ type Proxy struct {
 	Errors  *ErrorRing
 	Assets  *AssetCache
 	Metrics *MetricsRing
+	Canary  *CanaryController
 
 	wakeMu  sync.Mutex
 	waking  map[int64]*wakeCall
@@ -55,6 +56,7 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 		Errors:  NewErrorRing(),
 		Assets:  NewAssetCache(),
 		Metrics: NewMetricsRing(),
+		Canary:  NewCanaryController(),
 		waking:  make(map[int64]*wakeCall),
 		baseDom: strings.ToLower(strings.TrimSpace(baseDomain)),
 	}
@@ -205,6 +207,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Safe read-only shadow mirroring (GET/HEAD/OPTIONS only) when canary track is live
+	if p.Canary != nil && track == "stable" && sysCfg.CanaryPort > 0 && sysCfg.CanaryWeight > 0 {
+		if shadowURL, sErr := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", sysCfg.CanaryPort)); sErr == nil {
+			p.Canary.MaybeMirror(projectID, shadowURL, origHost, r)
+		}
+	}
+
 	// 6. Edge Asset Cache HIT check for immutable GET assets (bypasses gVisor/container)
 	cacheKey := ""
 	if r.Method == http.MethodGet && p.Assets != nil && IsCacheableAsset(r.URL.Path, "") {
@@ -284,6 +293,17 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	latMS := time.Since(reqStart).Milliseconds()
 	if p.Metrics != nil {
 		p.Metrics.Record(projectID, r.URL.Path, cw.status, latMS, sent, false, cacheKey != "")
+	}
+	// Closed-loop autonomous canary error-budget evaluator (auto-rollback at >5% 5xx, min N=50)
+	if p.Canary != nil {
+		if shouldRollback, why := p.Canary.Record(projectID, track, cw.status); shouldRollback {
+			go func(pid int64, reason string) {
+				zero := 0
+				_ = p.DB.UpdateSystemsConfig(pid, db.SystemsConfigUpdate{CanaryWeight: &zero})
+				p.DB.RecordAuditLog(&pid, "canary.auto_rollback", nil, reason)
+				log.Printf("edgeproxy: AUTO-ROLLBACK canary for project %d: %s", pid, reason)
+			}(projectID, why)
+		}
 	}
 	if p.Errors != nil && cw.status >= 400 {
 		p.Errors.Record(projectID, ErrorEvent{

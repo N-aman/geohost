@@ -706,6 +706,17 @@ func (m *Manager) deployDynamicWorkspace(
 		return fmt.Errorf("dynamic container hosting requires Docker on the server (currently unavailable on this host)")
 	}
 
+	// 0. Linux PSI Blast-Radius Admission Control (protects live neighbor containers)
+	psi := runtime.ReadHostPressure(m.Cfg.DataDir, 1536*1024*1024)
+	if !psi.AdmitBuilds {
+		m.emitLog(deployID, "ADMISSION CONTROL: shedding build — "+psi.AdmissionReason)
+		return fmt.Errorf("build temporarily shed by PSI admission control: %s", psi.AdmissionReason)
+	}
+	if psi.Available {
+		m.emitLog(deployID, fmt.Sprintf("Host PSI check OK (mem_some=%.2f%% mem_full=%.2f%% cpu_some=%.2f%% disk_free=%dMB)",
+			psi.MemSomeAvg10, psi.MemFullAvg10, psi.CPUSomeAvg10, psi.DiskFreeMB))
+	}
+
 	// 1. Security scan for dynamic app source & Dockerfile
 	if project.SourceType != "git" && project.SourceType != "github" {
 		m.recordDetectedEnvVars(project, deployID, sourceDir)
@@ -860,6 +871,32 @@ func (m *Manager) deployDynamicWorkspace(
 		return err
 	}
 	m.InvalidateProject(project.ID, project.Subdomain)
+
+	// 6b. Sign immutable SLSA-lite Ed25519 Build Receipt pinned to Docker image digest
+	digest := m.Runtime.ImageDigest(ctx, imageTag)
+	if digest == "" {
+		digest = imageTag
+	}
+	if signed, rErr := gecrypto.SignBuildReceipt(gecrypto.BuildReceipt{
+		ProjectID:    project.ID,
+		Subdomain:    project.Subdomain,
+		DeploymentID: deployID,
+		ImageTag:     imageTag,
+		ImageDigest:  digest,
+		Framework:    detected.Framework,
+		Runtime:      m.Runtime.Capabilities().ActiveRuntime,
+		ScanScore:    report.Score,
+		EnvKeyCount:  len(envVars),
+	}, string(m.Cfg.EncryptionKey)); rErr == nil {
+		if rawReceipt, mErr := json.Marshal(signed); mErr == nil {
+			_ = m.DB.SaveProjectReceipt(project.ID, string(rawReceipt))
+			shortDigest := digest
+			if len(shortDigest) > 22 {
+				shortDigest = shortDigest[:22]
+			}
+			m.emitLog(deployID, fmt.Sprintf("Signed build receipt minted (ed25519 key=%s digest=%s)", signed.SignerKeyID, shortDigest))
+		}
+	}
 
 	if oldContainer != "" && oldContainer != containerID {
 		m.emitLog(deployID, fmt.Sprintf("Swapped traffic; removing old container %s...", oldContainer))

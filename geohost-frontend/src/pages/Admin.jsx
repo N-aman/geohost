@@ -400,6 +400,31 @@ export default function Admin() {
                     <div>Go: <strong>{sysHealth.go?.version}</strong> · Heap: <strong>{fmtMB(sysHealth.go?.heap_alloc)}</strong> · Uptime: <strong>{Math.floor((sysHealth.uptime_seconds || 0) / 60)}m</strong></div>
                   </div>
                 </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px' }}>
+                  <div className="inst-panel" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600, marginBottom: '4px' }}>BLAST-RADIUS PSI ADMISSION CONTROL</div>
+                    <div>
+                      Builds:{' '}
+                      <strong style={{ color: sysHealth.pressure?.admit_builds ? 'var(--state-live)' : 'var(--state-danger)' }}>
+                        {sysHealth.pressure?.admit_builds ? 'ADMITTING' : 'SHEDDING'}
+                      </strong>
+                      {' '}· Disk free: <strong>{sysHealth.pressure?.disk_free_mb ?? 0} MB</strong>
+                    </div>
+                    <div>Memory stall: some <strong>{Number(sysHealth.pressure?.mem_some_avg10 ?? 0).toFixed(2)}%</strong> · full <strong>{Number(sysHealth.pressure?.mem_full_avg10 ?? 0).toFixed(2)}%</strong></div>
+                    <div>CPU stall (avg10): <strong>{Number(sysHealth.pressure?.cpu_some_avg10 ?? 0).toFixed(2)}%</strong></div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>{sysHealth.pressure?.admission_reason}</div>
+                  </div>
+
+                  {sysHealth.runsc_checkpoint_probe && (
+                    <div className="inst-panel" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <div style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600, marginBottom: '4px' }}>gVisor CHECKPOINT SPIKE (ARM64)</div>
+                      <div>runsc: <strong>{sysHealth.runsc_checkpoint_probe.version}</strong></div>
+                      <div>Cold boot: <strong>{sysHealth.runsc_checkpoint_probe.cold_boot_ms}ms</strong> · Checkpoint: <strong>{sysHealth.runsc_checkpoint_probe.checkpoint_ms}ms</strong> ({sysHealth.runsc_checkpoint_probe.checkpoint_size_mb} MB)</div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>{sysHealth.runsc_checkpoint_probe.note}</div>
+                    </div>
+                  )}
+                </div>
               </>
             )
           })()}

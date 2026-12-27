@@ -629,6 +629,28 @@ func (d *DB) GetProjectProbe(projectID int64) (string, error) {
 	return raw, nil
 }
 
+// --- Cryptographically Signed Build Receipt (SLSA-Lite / Ed25519) ---
+
+func (d *DB) SaveProjectReceipt(projectID int64, jsonStr string) error {
+	_, err := d.conn.Exec(
+		`UPDATE projects SET last_receipt = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		jsonStr, projectID,
+	)
+	return err
+}
+
+func (d *DB) GetProjectReceipt(projectID int64) (string, error) {
+	var raw string
+	err := d.conn.QueryRow(`SELECT COALESCE(last_receipt, '') FROM projects WHERE id = ?`, projectID).Scan(&raw)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	return raw, nil
+}
+
 // --- Encrypted Project Notification Webhook ---
 
 func (d *DB) SetProjectNotifyWebhook(projectID int64, encURL string) error {
