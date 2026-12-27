@@ -43,6 +43,7 @@ type Proxy struct {
 	Canary     *CanaryController
 	Capture    *CaptureStore
 	AutoBeacon *AutoBeaconStore
+	CrashLoop  *runtime.CrashLoopGuard
 
 	transport *http.Transport
 	wakeMu    sync.Mutex
@@ -88,6 +89,7 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 		Canary:     NewCanaryController(),
 		Capture:    NewCaptureStore(),
 		AutoBeacon: NewAutoBeaconStore(),
+		CrashLoop:  runtime.NewCrashLoopGuard(),
 		transport:  newPooledTransport(),
 		waking:     make(map[int64]*wakeCall),
 		baseDom:    strings.ToLower(strings.TrimSpace(baseDomain)),
@@ -217,13 +219,25 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 4. Scale-to-Zero Cold Start Wake-Up (singleflight coalescing: stop/start OR cgroup pause/unpause)
+	// 4. Scale-to-Zero Cold Start Wake-Up (singleflight coalescing + crash-loop backoff guard)
 	if (project.RuntimeStatus == "sleeping" || project.RuntimeStatus == "paused") && project.RuntimeContainerID != "" && p.Runtime != nil {
-		if err := p.wakeContainer(r.Context(), project); err != nil {
-			log.Printf("edgeproxy: cold-start wake failed for project %d: %v", projectID, err)
-			http.Error(w, "failed waking idle container: "+err.Error(), http.StatusBadGateway)
+		if allowed, retryAfter, _ := p.CrashLoop.ShouldAllowRestart(projectID); !allowed {
+			secs := int(retryAfter.Seconds()) + 1
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			w.Header().Set("X-GeoHost-Edge-Error", "crash_loop_backoff")
+			ApplyResponseHardening(w.Header())
+			http.Error(w, "container temporarily backed off after repeated wake failures", http.StatusServiceUnavailable)
 			return
 		}
+		if err := p.wakeContainer(r.Context(), project); err != nil {
+			log.Printf("edgeproxy: cold-start wake failed for project %d: %v", projectID, err)
+			if tripped, st := p.CrashLoop.RecordFailure(projectID, err); tripped {
+				p.DB.RecordAuditLog(&projectID, "runtime.crash_loop_open", nil, fmt.Sprintf("failures=%d err=%s", st.Failures, st.LastError))
+			}
+			http.Error(w, "failed waking idle container", http.StatusBadGateway)
+			return
+		}
+		p.CrashLoop.RecordSuccess(projectID)
 		w.Header().Set("X-GeoHost-Cold-Start", project.RuntimeStatus+"->woke")
 	}
 
@@ -435,24 +449,36 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if shouldRetry && lastProxyErr != nil {
 		// Cold-start / restart wake race: briefly wait for TCP readiness (and kick container
 		// start if Docker stopped it behind our back) before retrying the idempotent request once.
-		log.Printf("edgeproxy: transient dial error for project %d port %d (%v); waiting for upstream readiness...", projectID, targetPort, lastProxyErr)
-		if project.RuntimeContainerID != "" && p.Runtime != nil && track == "stable" {
-			_ = p.Runtime.StartContainer(r.Context(), project.RuntimeContainerID)
-		}
-		if waitPortReady(r.Context(), targetPort, 6*time.Second) {
-			shouldRetry = false
-			lastProxyErr = nil
-			cw.status = 0
-			rp.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
-				cw.status = http.StatusBadGateway
-				rw.Header().Set("X-GeoHost-Edge-Error", "upstream_unreachable")
-				http.Error(rw, "upstream unreachable", http.StatusBadGateway)
-			}
-			rp.ServeHTTP(cw, r)
+		if allowed, retryAfter, _ := p.CrashLoop.ShouldAllowRestart(projectID); !allowed {
+			secs := int(retryAfter.Seconds()) + 1
+			cw.status = http.StatusServiceUnavailable
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			w.Header().Set("X-GeoHost-Edge-Error", "crash_loop_backoff")
+			http.Error(w, "container temporarily backed off after repeated failures", http.StatusServiceUnavailable)
 		} else {
-			cw.status = http.StatusBadGateway
-			w.Header().Set("X-GeoHost-Edge-Error", "upstream_wake_timeout")
-			http.Error(w, "upstream waking timeout", http.StatusBadGateway)
+			log.Printf("edgeproxy: transient dial error for project %d port %d (%v); waiting for upstream readiness...", projectID, targetPort, lastProxyErr)
+			if project.RuntimeContainerID != "" && p.Runtime != nil && track == "stable" {
+				_ = p.Runtime.StartContainer(r.Context(), project.RuntimeContainerID)
+			}
+			if waitPortReady(r.Context(), targetPort, 6*time.Second) {
+				p.CrashLoop.RecordSuccess(projectID)
+				shouldRetry = false
+				lastProxyErr = nil
+				cw.status = 0
+				rp.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
+					cw.status = http.StatusBadGateway
+					rw.Header().Set("X-GeoHost-Edge-Error", "upstream_unreachable")
+					http.Error(rw, "upstream unreachable", http.StatusBadGateway)
+				}
+				rp.ServeHTTP(cw, r)
+			} else {
+				if tripped, st := p.CrashLoop.RecordFailure(projectID, lastProxyErr); tripped {
+					p.DB.RecordAuditLog(&projectID, "runtime.crash_loop_open", nil, fmt.Sprintf("failures=%d err=%s", st.Failures, st.LastError))
+				}
+				cw.status = http.StatusBadGateway
+				w.Header().Set("X-GeoHost-Edge-Error", "upstream_wake_timeout")
+				http.Error(w, "upstream waking timeout", http.StatusBadGateway)
+			}
 		}
 	}
 
@@ -573,6 +599,13 @@ func (p *Proxy) resolveHost(host string) (*db.ResolvedRoute, error) {
 		return p.DB.ResolveBySubdomain(sub)
 	}
 	return p.DB.ResolveByCustomDomain(host)
+}
+
+// CloseIdleConnections releases pooled keepalive sockets during graceful shutdown.
+func (p *Proxy) CloseIdleConnections() {
+	if p != nil && p.transport != nil {
+		p.transport.CloseIdleConnections()
+	}
 }
 
 func serveCircuitBreakerResponse(w http.ResponseWriter, status int, subdomain, reason, action string) {

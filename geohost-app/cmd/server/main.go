@@ -263,10 +263,12 @@ func main() {
 	}()
 
 	<-stop
-	log.Println("geohost shutting down gracefully...")
+	log.Println("geohost shutting down gracefully (draining up to 20s)...")
 	cancelReaper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_ = edgeSrv.Shutdown(ctx)
+	edgeProxy.CloseIdleConnections()
 	_ = srv.Shutdown(ctx)
+	log.Println("geohost shutdown complete.")
 }
