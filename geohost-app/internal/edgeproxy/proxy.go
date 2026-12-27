@@ -864,26 +864,39 @@ func asErrno(err error, target *syscall.Errno) bool {
 	return false
 }
 
+// waitPortReady polls http://127.0.0.1:<port>/ until the app itself answers HTTP
+// (avoiding false-positive TCP connects against docker-proxy while runsc/Next.js is still booting).
 func waitPortReady(ctx context.Context, port int, maxWait time.Duration) bool {
 	if port <= 0 {
 		return false
 	}
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	target := fmt.Sprintf("http://127.0.0.1:%d/", port)
 	deadline := time.Now().Add(maxWait)
-	backoff := 50 * time.Millisecond
-	dialer := net.Dialer{Timeout: 250 * time.Millisecond}
+	backoff := 60 * time.Millisecond
+	client := &http.Client{
+		Timeout: 400 * time.Millisecond,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	for time.Now().Before(deadline) {
-		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
 		if err == nil {
-			_ = conn.Close()
-			return true
+			resp, derr := client.Do(req)
+			if derr == nil {
+				_ = resp.Body.Close()
+				return true
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return false
 		case <-time.After(backoff):
 		}
-		if backoff < 400*time.Millisecond {
+		if backoff < 500*time.Millisecond {
 			backoff *= 2
 		}
 	}

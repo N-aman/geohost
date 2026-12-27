@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -117,13 +118,13 @@ func TestLoop2RetryAndPoolingHelpers(t *testing.T) {
 		t.Fatalf("unexpected idempotent classification")
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	defer ln.Close()
-	port := ln.Addr().(*net.TCPAddr).Port
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
 	if !waitPortReady(context.Background(), port, 500*time.Millisecond) {
-		t.Fatalf("expected listening loopback port %d to be ready", port)
+		t.Fatalf("expected listening HTTP server port %d to be ready", port)
 	}
 }
