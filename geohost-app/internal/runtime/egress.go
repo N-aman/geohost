@@ -63,35 +63,57 @@ func (m *Manager) ApplyEgressPolicy(ctx context.Context, containerID, mode strin
 		}
 	}
 
-	// Best-effort iptables chain update (requires CAP_NET_ADMIN / sudo -n on host)
+	// Filter out loopback, link-local, IMDS, and private RFC1918 targets via DNSPin guard
+	safeIPs := make([]string, 0, len(resolvedIPs))
+	for _, s := range resolvedIPs {
+		if ip := net.ParseIP(s); ip != nil {
+			if blocked, _ := IsForbiddenRebindIP(ip); !blocked {
+				safeIPs = append(safeIPs, s)
+			}
+		}
+	}
+	resolvedIPs = safeIPs
+
+	// Remove previous rules matching this container comment without shell interpolation
 	comment := fmt.Sprintf("geohost-egress-%s", containerID)
-	cleanupCmd := fmt.Sprintf(
-		"sudo -n sh -c 'iptables -S DOCKER-USER | grep %q | sed \"s/^-A /-D /\" | while read r; do iptables $r 2>/dev/null || true; done'",
-		comment,
-	)
-	_ = exec.CommandContext(ctx, "sh", "-c", cleanupCmd).Run()
+	if out, err := exec.CommandContext(ctx, "sudo", "-n", "iptables", "-S", "DOCKER-USER").Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if !strings.Contains(line, comment) || !strings.HasPrefix(line, "-A ") {
+				continue
+			}
+			delArgs := append([]string{"-n", "iptables", "-D"}, strings.Fields(strings.TrimPrefix(line, "-A "))...)
+			_ = exec.CommandContext(ctx, "sudo", delArgs...).Run()
+		}
+	}
 
 	if mode == "open" || mode == "" {
 		return resolvedIPs, nil
 	}
 
-	var rules []string
-	// Always permit established/related replies and DNS lookups
-	rules = append(rules, fmt.Sprintf("iptables -I DOCKER-USER -s %s -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment %s -j RETURN", containerIP, comment))
-	rules = append(rules, fmt.Sprintf("iptables -A DOCKER-USER -s %s -p udp --dport 53 -m comment --comment %s -j RETURN", containerIP, comment))
-	rules = append(rules, fmt.Sprintf("iptables -A DOCKER-USER -s %s -p tcp --dport 53 -m comment --comment %s -j RETURN", containerIP, comment))
-
+	// SECURITY: Insert rules at position 1 in reverse evaluation order so every rule sits
+	// BEFORE Docker's trailing `-j RETURN` in DOCKER-USER (previous `-A` appended after RETURN
+	// and silently failed open!).
+	insertRule := func(args ...string) error {
+		cmdArgs := append([]string{"-n", "iptables", "-I", "DOCKER-USER", "1"}, args...)
+		return exec.CommandContext(ctx, "sudo", cmdArgs...).Run()
+	}
+	// Evaluated last: deterministic DROP
+	if err := insertRule("-s", containerIP, "-m", "comment", "--comment", comment, "-j", "DROP"); err != nil {
+		return resolvedIPs, fmt.Errorf("applying egress DROP rule failed: %w", err)
+	}
+	// Evaluated before DROP: allowlisted destination IPs
 	if mode == "allowlist" {
 		for _, targetIP := range resolvedIPs {
-			rules = append(rules, fmt.Sprintf("iptables -A DOCKER-USER -s %s -d %s -m comment --comment %s -j RETURN", containerIP, targetIP, comment))
+			if err := insertRule("-s", containerIP, "-d", targetIP, "-m", "comment", "--comment", comment, "-j", "RETURN"); err != nil {
+				return resolvedIPs, fmt.Errorf("applying egress allowlist rule failed: %w", err)
+			}
 		}
 	}
-	// Final deterministic drop rule
-	rules = append(rules, fmt.Sprintf("iptables -A DOCKER-USER -s %s -m comment --comment %s -j DROP", containerIP, comment))
-
-	script := strings.Join(rules, " && ")
-	if err := exec.CommandContext(ctx, "sudo", "-n", "sh", "-c", script).Run(); err != nil {
-		return resolvedIPs, fmt.Errorf("applying egress iptables rules failed (ensure passwordless sudo iptables for ubuntu): %w", err)
+	// Evaluated before allowlist/DROP: DNS (UDP/TCP 53) & established replies
+	_ = insertRule("-s", containerIP, "-p", "tcp", "--dport", "53", "-m", "comment", "--comment", comment, "-j", "RETURN")
+	_ = insertRule("-s", containerIP, "-p", "udp", "--dport", "53", "-m", "comment", "--comment", comment, "-j", "RETURN")
+	if err := insertRule("-s", containerIP, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-m", "comment", "--comment", comment, "-j", "RETURN"); err != nil {
+		return resolvedIPs, fmt.Errorf("applying egress conntrack rule failed: %w", err)
 	}
 	return resolvedIPs, nil
 }

@@ -222,17 +222,20 @@ func DeleteHandler(deps AdminDeps) http.HandlerFunc {
 			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		var req projectActionRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			WriteJSONError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		deps.invalidate(req.ProjectID)
-		deps.stopContainerIfDynamic(req.ProjectID)
+		// SECURITY/CORRECTNESS: Delete DB record (which validates status is rejected/suspended)
+		// BEFORE tearing down the container or wiping approved files.
 		if err := deps.DB.DeleteProject(req.ProjectID); err != nil {
 			WriteJSONError(w, http.StatusBadRequest, "delete failed: "+err.Error())
 			return
 		}
+		deps.invalidate(req.ProjectID)
+		deps.stopContainerIfDynamic(req.ProjectID)
 
 		idStr := strconv.FormatInt(req.ProjectID, 10)
 		_ = os.RemoveAll(filepath.Join(deps.DataDir, "quarantine", idStr))

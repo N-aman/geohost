@@ -20,6 +20,10 @@ export default function Admin() {
   const [auditLogs, setAuditLogs] = useState([])
   const [sysHealth, setSysHealth] = useState(null)
   const [clusterInfo, setClusterInfo] = useState(null)
+  const [alertsInfo, setAlertsInfo] = useState(null)
+  const [backupsInfo, setBackupsInfo] = useState(null)
+  const [promText, setPromText] = useState('')
+  const [opsBusy, setOpsBusy] = useState(false)
   const [platStats, setPlatStats] = useState(null)
   const [statsRange, setStatsRange] = useState('30d')
   const [statsHumansOnly, setStatsHumansOnly] = useState(true)
@@ -44,7 +48,11 @@ export default function Admin() {
     } else {
       loadProjects(tab)
     }
-  }, [tab, statsRange, statsHumansOnly])
+  }, [tab])
+
+  useEffect(() => {
+    if (tab === 'analytics') loadPlatformAnalytics(statsRange, statsHumansOnly)
+  }, [statsRange, statsHumansOnly])
 
   const loadPlatformAnalytics = (rangeVal = statsRange, humansVal = statsHumansOnly) => {
     setLoading(true)
@@ -74,6 +82,14 @@ export default function Admin() {
     fetch('/admin/cluster', { credentials: 'include' })
       .then(r => (r.ok ? r.json() : null))
       .then(d => d && setClusterInfo(d))
+      .catch(() => {})
+    fetch('/admin/alerts', { credentials: 'include' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => d && setAlertsInfo(d))
+      .catch(() => {})
+    fetch('/admin/backups', { credentials: 'include' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => d && setBackupsInfo(d))
       .catch(() => {})
     fetch('/admin/system-health', { credentials: 'include' })
       .then(res => {
@@ -176,13 +192,13 @@ export default function Admin() {
       .catch(() => setFileList([]))
   }
 
-  const executeAction = async (action, projectId) => {
+  const executeAction = async (action, projectId, extra = {}) => {
     try {
       const res = await fetch(`/admin/${action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ project_id: projectId }),
+        body: JSON.stringify({ project_id: projectId, ...extra }),
       })
       const text = await res.text()
       let errMsg = 'Action failed'
@@ -224,7 +240,10 @@ export default function Admin() {
       message: 'This will quarantine the project and remove its edge routing entry.',
       confirmLabel: 'Reject Submission',
       isDanger: true,
-      onConfirm: () => executeAction('reject', p.id),
+      onConfirm: () => {
+        const reason = window.prompt('Optional rejection reason:', 'policy violation') || ''
+        return executeAction('reject', p.id, reason ? { reason } : {})
+      },
     })
   }
 
@@ -331,7 +350,7 @@ export default function Admin() {
         </div>
 
         {/* Triage Queue Tabs */}
-        <div style={{ display: 'flex', gap: '4px', background: 'var(--bg-surface-0)', padding: '4px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', background: 'var(--bg-surface-0)', padding: '4px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)' }}>
           {tabs.map(t => (
             <button
               key={t.key}
@@ -691,6 +710,110 @@ export default function Admin() {
                     <pre style={{ margin: 0, padding: '8px', background: '#0b0b0a', borderRadius: 'var(--radius-sm)', fontSize: '10px', overflowX: 'auto' }}>{clusterInfo.join_command}</pre>
                   </div>
                 )}
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '12px' }}>
+                  <div className="inst-panel" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                        LIVE ALERTING ENGINE ·{' '}
+                        <strong style={{ color: alertsInfo?.webhook_configured ? 'var(--state-live)' : 'var(--text-tertiary)' }}>
+                          {alertsInfo?.webhook_configured ? 'WEBHOOK ON' : 'NOT SET'}
+                        </strong>
+                      </span>
+                      <button
+                        className="btn-secondary"
+                        disabled={opsBusy}
+                        style={{ padding: '4px 10px', fontSize: '11px' }}
+                        onClick={async () => {
+                          setOpsBusy(true)
+                          try {
+                            const r = await fetch('/admin/alerts/test', { method: 'POST', credentials: 'include' })
+                            const d = await r.json().catch(() => ({}))
+                            if (!r.ok || !d.delivered) throw new Error(d.last_error || d.error || 'Webhook test failed')
+                            setToast({ type: 'success', message: 'Test alert delivered to webhook.' })
+                            loadSystemHealth()
+                          } catch (err) {
+                            setToast({ type: 'error', message: err.message })
+                          } finally {
+                            setOpsBusy(false)
+                          }
+                        }}
+                      >
+                        Send Test Alert
+                      </button>
+                    </div>
+                    <div>Active alerts: <strong style={{ color: (alertsInfo?.active?.length || 0) > 0 ? 'var(--state-danger)' : 'var(--state-live)' }}>{alertsInfo?.active?.length ?? 0}</strong> · History: <strong>{alertsInfo?.history?.length ?? 0}</strong></div>
+                    {(alertsInfo?.active || []).map(a => (
+                      <div key={a.key} className="inst-panel-inset" style={{ fontSize: '11px' }}>
+                        <strong style={{ color: a.severity === 'critical' ? 'var(--state-danger)' : 'var(--state-warning)' }}>[{a.severity.toUpperCase()}] {a.title}</strong>
+                        <div style={{ color: 'var(--text-secondary)' }}>{a.detail}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="inst-panel" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                        OFF-SITE ENCRYPTED BACKUPS ·{' '}
+                        <strong style={{ color: backupsInfo?.s3_replication_configured ? 'var(--state-live)' : 'var(--text-tertiary)' }}>
+                          {backupsInfo?.s3_replication_configured ? 'B2/S3 ON' : 'LOCAL ONLY'}
+                        </strong>
+                      </span>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <a href="/admin/backups/download?name=latest" className="btn-secondary" style={{ padding: '4px 10px', fontSize: '11px', textDecoration: 'none' }}>↓ .enc</a>
+                        <button
+                          className="btn-primary"
+                          disabled={opsBusy || !backupsInfo?.s3_replication_configured}
+                          style={{ padding: '4px 10px', fontSize: '11px' }}
+                          onClick={async () => {
+                            setOpsBusy(true)
+                            try {
+                              const r = await fetch('/admin/backups/replicate', { method: 'POST', credentials: 'include' })
+                              const d = await r.json().catch(() => ({}))
+                              if (!r.ok) throw new Error(d.error || 'Replication failed')
+                              setToast({ type: 'success', message: `Uploaded ${d.object_key} (${d.encrypted_bytes} bytes)` })
+                            } catch (err) {
+                              setToast({ type: 'error', message: err.message })
+                            } finally {
+                              setOpsBusy(false)
+                            }
+                          }}
+                        >
+                          ↑ Replicate Now
+                        </button>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      {(backupsInfo?.backups || []).slice(0, 4).map(b => (
+                        <div key={b.name} className="inst-panel-inset" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', gap: '8px' }}>
+                          <span>{b.name}</span>
+                          <span style={{ color: 'var(--text-secondary)' }}>{(b.size_bytes / 1024).toFixed(1)} KB {b.has_checksum ? '· SHA256 ✓' : ''}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="inst-panel" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: promText ? '8px' : 0 }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600 }}>PROMETHEUS METRICS SNAPSHOT (/admin/metrics)</span>
+                    <button
+                      className="btn-secondary"
+                      style={{ padding: '4px 10px', fontSize: '11px' }}
+                      onClick={async () => {
+                        if (promText) { setPromText(''); return }
+                        const r = await fetch('/admin/metrics', { credentials: 'include' })
+                        if (r.ok) setPromText(await r.text())
+                        else setToast({ type: 'error', message: 'Failed to load Prometheus metrics' })
+                      }}
+                    >
+                      {promText ? 'Hide Metrics' : 'Load Live Metrics'}
+                    </button>
+                  </div>
+                  {promText && (
+                    <pre style={{ margin: 0, padding: '10px', background: '#0b0b0a', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', fontSize: '10px', maxHeight: '260px', overflow: 'auto' }}>{promText}</pre>
+                  )}
+                </div>
               </>
             )
           })()}

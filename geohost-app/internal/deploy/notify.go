@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -82,8 +83,29 @@ func SendNotifyWebhook(ctx context.Context, webhookURL, event, subdomain, siteUR
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "GeoHost-Notify/1.0")
+	// SECURITY: Validate every resolved IP at actual TCP connect time to defeat DNS-rebinding SSRF.
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	tr := &http.Transport{
+		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(dctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("webhook DNS lookup failed")
+			}
+			for _, ipAddr := range ips {
+				if gitclone.IsBlockedIP(ipAddr.IP) {
+					return nil, fmt.Errorf("blocked webhook destination IP %s", ipAddr.IP.String())
+				}
+			}
+			return dialer.DialContext(dctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
 	client := &http.Client{
-		Timeout: 8 * time.Second,
+		Timeout:   8 * time.Second,
+		Transport: tr,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

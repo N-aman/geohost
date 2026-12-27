@@ -240,13 +240,19 @@ func redactBodyIfJSON(body, contentType string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if !strings.Contains(strings.ToLower(contentType), "json") &&
+	lc := strings.ToLower(contentType)
+	// Redact sensitive fields in application/x-www-form-urlencoded bodies (e.g., login forms)
+	if strings.Contains(lc, "x-www-form-urlencoded") {
+		return redactQuery(trimmed)
+	}
+	if !strings.Contains(lc, "json") &&
 		!strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") {
 		return body
 	}
 	var obj any
 	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
-		return body
+		// Truncated/invalid JSON may still contain secrets — fail safe by redacting key=value/key:value pairs
+		return redactSensitiveInline(body)
 	}
 	redactJSONWalk(obj)
 	b, err := json.Marshal(obj)
@@ -254,6 +260,13 @@ func redactBodyIfJSON(body, contentType string) string {
 		return body
 	}
 	return string(b)
+}
+
+func redactSensitiveInline(s string) string {
+	if !sensitiveFieldRE.MatchString(s) {
+		return s
+	}
+	return "[REDACTED_SENSITIVE_BODY]"
 }
 
 func redactJSONWalk(v any) {

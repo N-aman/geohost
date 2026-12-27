@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -458,23 +459,31 @@ func (d *DB) DeleteProjectForce(projectID int64) error {
 	return tx.Commit()
 }
 
-// AllocateFreePort chooses the next unused loopback port inside [start, end].
+var portAllocMu sync.Mutex
+
+// AllocateFreePort chooses the next unused loopback port inside [start, end],
+// excluding both live runtime_port and canary_port allocations under a mutex.
 func (d *DB) AllocateFreePort(start, end int, exclude int) (int, error) {
-	rows, err := d.conn.Query(`SELECT runtime_port FROM projects WHERE runtime_port > 0`)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
+	portAllocMu.Lock()
+	defer portAllocMu.Unlock()
 
 	used := make(map[int]bool)
 	if exclude > 0 {
 		used[exclude] = true
 	}
-	for rows.Next() {
-		var p int
-		if err := rows.Scan(&p); err == nil {
-			used[p] = true
+	if rows, err := d.conn.Query(`SELECT runtime_port, COALESCE(canary_port, 0) FROM projects WHERE runtime_port > 0 OR COALESCE(canary_port, 0) > 0`); err == nil {
+		for rows.Next() {
+			var rp, cp int
+			if err := rows.Scan(&rp, &cp); err == nil {
+				if rp > 0 {
+					used[rp] = true
+				}
+				if cp > 0 {
+					used[cp] = true
+				}
+			}
 		}
+		rows.Close()
 	}
 	for port := start; port <= end; port++ {
 		if !used[port] {
@@ -917,8 +926,16 @@ func (d *DB) FindOrCreateGitHubUser(email, githubID, username, displayName, toke
 		return 0, err
 	}
 
-	err = d.conn.QueryRow(`SELECT id FROM users WHERE LOWER(email) = ?`, cleanEmail).Scan(&id)
+	var existingIsAdmin bool
+	var existingGHID sql.NullString
+	err = d.conn.QueryRow(`SELECT id, is_admin, github_id FROM users WHERE LOWER(email) = ?`, cleanEmail).Scan(&id, &existingIsAdmin, &existingGHID)
 	if err == nil {
+		if existingIsAdmin {
+			return 0, fmt.Errorf("cannot auto-link GitHub account to privileged admin account")
+		}
+		if existingGHID.Valid && existingGHID.String != "" && existingGHID.String != githubID {
+			return 0, fmt.Errorf("email is already linked to a different GitHub account")
+		}
 		_, _ = d.conn.Exec(
 			`UPDATE users SET github_id = ?, github_username = ?, github_access_token_enc = ?,
 			 display_name = CASE WHEN display_name = '' THEN ? ELSE display_name END WHERE id = ?`,

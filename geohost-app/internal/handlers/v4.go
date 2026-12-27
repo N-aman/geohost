@@ -205,7 +205,8 @@ func ServicesHandler(deps V4Deps, w http.ResponseWriter, r *http.Request, uid in
 			WriteJSONError(w, http.StatusBadRequest, "no PostgreSQL service attached to this project")
 			return
 		}
-		backupDir := filepath.Join(deps.API.Cfg.DataDir, "backups", strconv.FormatInt(p.ID, 10))
+		// Unified backup directory matching deploy/manager.go and both restore handlers
+		backupDir := filepath.Join(deps.API.Cfg.DataDir, "stacks", strconv.FormatInt(p.ID, 10), "backups")
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
 		outPath, sz, err := deps.API.Runtime.SnapshotPostgres(ctx, p.ID, svc.ContainerID, svc.DBName, backupDir)

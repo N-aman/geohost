@@ -172,9 +172,14 @@ func RequireAuth(database *db.DB, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// RequireAdmin wraps a handler and ensures the authenticated user has is_admin == true.
+// RequireAdmin wraps a handler and ensures the authenticated user has is_admin == true,
+// and enforces same-origin CSRF verification on all state-changing requests.
 func RequireAdmin(database *db.DB, next http.HandlerFunc) http.HandlerFunc {
 	return RequireAuth(database, func(w http.ResponseWriter, r *http.Request) {
+		if isMutatingMethod(r.Method) && !VerifySameOrigin(r) {
+			http.Error(w, "cross-origin admin request blocked (CSRF protection)", http.StatusForbidden)
+			return
+		}
 		userID := GetUserIDFromContext(r)
 		user, err := database.GetUserByID(userID)
 		if err != nil || user == nil || !user.IsAdmin {

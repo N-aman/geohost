@@ -53,6 +53,8 @@ type Proxy struct {
 	DataDir    string
 
 	transport *http.Transport
+	touchMu   sync.Mutex
+	lastTouch map[int64]time.Time
 	wakeMu    sync.Mutex
 	waking    map[int64]*wakeCall
 	baseDom   string
@@ -100,6 +102,7 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 		Routing:    NewRoutingStore(),
 		Bulkhead:   NewBulkhead(defaultMaxInflightPerProject),
 		transport:  newPooledTransport(),
+		lastTouch:  make(map[int64]time.Time),
 		waking:     make(map[int64]*wakeCall),
 		baseDom:    strings.ToLower(strings.TrimSpace(baseDomain)),
 	}
@@ -291,19 +294,23 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-GeoHost-Cold-Start", project.RuntimeStatus+"->woke")
 	}
 
-	// Update idle activity timestamp asynchronously
-	go p.DB.TouchProjectRequest(projectID)
+	// Throttled idle activity update (at most 1 SQLite write per project per 30s —
+	// eliminates unbounded per-request goroutine storms and SQLITE_BUSY contention).
+	p.maybeTouchProject(projectID)
 
 	// 5. Canary Traffic Splitting (weighted routing between stable & canary)
 	targetPort := project.RuntimePort
 	track := "stable"
+	canaryForced := false
 	if sysCfg.CanaryPort > 0 && sysCfg.CanaryWeight > 0 {
 		if cookie, err := r.Cookie("geohost_canary"); err == nil && cookie.Value == "1" {
 			targetPort = sysCfg.CanaryPort
 			track = "canary"
+			canaryForced = true
 		} else if r.Header.Get("X-GeoHost-Canary") == "1" {
 			targetPort = sysCfg.CanaryPort
 			track = "canary"
+			canaryForced = true
 		} else if rand.Intn(100) < sysCfg.CanaryWeight {
 			targetPort = sysCfg.CanaryPort
 			track = "canary"
@@ -327,9 +334,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 6. Edge Asset Cache HIT check for immutable GET assets (bypasses gVisor/container)
+	// 6. Edge Asset Cache HIT check for immutable GET assets (skip authenticated requests to prevent cross-user leaks)
 	cacheKey := ""
-	if r.Method == http.MethodGet && p.Assets != nil && IsCacheableAsset(r.URL.Path, "") {
+	reqHasAuth := r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != ""
+	if r.Method == http.MethodGet && !reqHasAuth && p.Assets != nil && IsCacheableAsset(r.URL.Path, "") {
 		cacheKey = fmt.Sprintf("%d:%s", projectID, r.URL.Path)
 		if item, ok := p.Assets.Get(cacheKey); ok {
 			if item.contentType != "" {
@@ -458,7 +466,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if r.Method == http.MethodGet && resp.StatusCode == http.StatusOK && p.Assets != nil &&
+		respCC := strings.ToLower(resp.Header.Get("Cache-Control"))
+		respPrivate := strings.Contains(respCC, "private") || strings.Contains(respCC, "no-store") ||
+			resp.Header.Get("Set-Cookie") != ""
+		if r.Method == http.MethodGet && !reqHasAuth && !respPrivate && resp.StatusCode == http.StatusOK && p.Assets != nil &&
 			resp.Header.Get("Content-Encoding") == "" &&
 			IsCacheableAsset(r.URL.Path, resp.Header.Get("Cache-Control")) &&
 			(resp.ContentLength == -1 || (resp.ContentLength > 0 && resp.ContentLength <= maxEdgeCacheEntryBytes)) {
@@ -562,8 +573,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p.Metrics != nil {
 		p.Metrics.Record(projectID, r.URL.Path, cw.status, latMS, sent, false, cacheKey != "")
 	}
-	// Closed-loop autonomous canary error-budget evaluator (auto-rollback at >5% 5xx, min N=50)
-	if p.Canary != nil {
+	// Closed-loop autonomous canary error-budget evaluator (exclude manually forced canary hits
+	// so anonymous header/cookie probes cannot trip auto-rollback).
+	if p.Canary != nil && !canaryForced {
 		if shouldRollback, why := p.Canary.Record(projectID, track, cw.status); shouldRollback {
 			go func(pid int64, reason string) {
 				zero := 0
@@ -672,6 +684,10 @@ func (p *Proxy) serveStaticAccel(w http.ResponseWriter, r *http.Request, project
 	// Verify file exists when DataDir is configured so directories & SPA routes resolve cleanly.
 	if p.DataDir != "" {
 		base := filepath.Join(p.DataDir, "approved", filepath.FromSlash(relDir))
+		realBase, baseErr := filepath.EvalSymlinks(base)
+		if baseErr != nil {
+			realBase = base
+		}
 		target := filepath.Join(base, filepath.FromSlash(strings.TrimPrefix(cleanURL, "/")))
 		if !strings.HasPrefix(target, base+string(filepath.Separator)) && target != base {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -684,8 +700,15 @@ func (p *Proxy) serveStaticAccel(w http.ResponseWriter, r *http.Request, project
 		if _, err := os.Stat(target); err != nil {
 			if project.SPAFallback {
 				cleanURL = "/index.html"
+				target = filepath.Join(base, "index.html")
 			} else {
 				http.NotFound(w, r)
+				return
+			}
+		}
+		if realTarget, err := filepath.EvalSymlinks(target); err == nil {
+			if realTarget != realBase && !strings.HasPrefix(realTarget, realBase+string(filepath.Separator)) {
+				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
 		}
@@ -700,6 +723,22 @@ func (p *Proxy) serveStaticAccel(w http.ResponseWriter, r *http.Request, project
 	if p.Metrics != nil {
 		p.Metrics.Record(project.ID, r.URL.Path, http.StatusOK, 0, 0, false, false)
 	}
+}
+
+// maybeTouchProject throttles idle-activity DB updates to at most once per 30s per project.
+func (p *Proxy) maybeTouchProject(projectID int64) {
+	if p == nil || p.DB == nil || projectID <= 0 {
+		return
+	}
+	now := time.Now()
+	p.touchMu.Lock()
+	if last, ok := p.lastTouch[projectID]; ok && now.Sub(last) < 30*time.Second {
+		p.touchMu.Unlock()
+		return
+	}
+	p.lastTouch[projectID] = now
+	p.touchMu.Unlock()
+	go p.DB.TouchProjectRequest(projectID)
 }
 
 // CloseIdleConnections releases pooled keepalive sockets during graceful shutdown.

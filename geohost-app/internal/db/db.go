@@ -47,7 +47,11 @@ func (d *DB) Conn() *sql.DB {
 // Open opens the SQLite database at path, enables foreign keys and WAL mode,
 // and automatically migrates schema and tables to the latest version.
 func Open(path string) (*DB, error) {
-	conn, err := sql.Open("sqlite3", path+"?_foreign_keys=on")
+	dsn := path + "?_foreign_keys=on&_busy_timeout=5000&_synchronous=NORMAL&_txlock=immediate"
+	if !strings.Contains(path, ":memory:") {
+		dsn += "&_journal_mode=WAL"
+	}
+	conn, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
@@ -55,15 +59,10 @@ func Open(path string) (*DB, error) {
 		return nil, fmt.Errorf("connecting to database: %w", err)
 	}
 
-	// Performance and reliability pragmas (WAL mode, busy timeout)
-	if !strings.Contains(path, ":memory:") {
-		if _, err := conn.Exec("PRAGMA journal_mode = WAL;"); err != nil {
-			return nil, fmt.Errorf("enabling WAL: %w", err)
-		}
-	}
-	if _, err := conn.Exec("PRAGMA busy_timeout = 5000;"); err != nil {
-		return nil, fmt.Errorf("setting busy_timeout: %w", err)
-	}
+	// Keep pool bounded so concurrent requests never stampede SQLite's single writer lock
+	conn.SetMaxOpenConns(4)
+	conn.SetMaxIdleConns(4)
+	conn.SetConnMaxLifetime(30 * time.Minute)
 
 	d := &DB{conn: conn}
 	if err := d.migrate(); err != nil {
@@ -874,10 +873,17 @@ func (d *DB) FindOrCreateGoogleUser(email, googleID, displayName string) (int64,
 		return 0, fmt.Errorf("querying user by google_id: %w", err)
 	}
 
-	// 2. Check if user with this email exists (e.g. existing admin or email-registered user)
-	err = d.conn.QueryRow(`SELECT id FROM users WHERE LOWER(email) = ?`, cleanEmail).Scan(&id)
+	// 2. Check if user with this email exists (refuse silent auto-link onto admin or already-linked accounts)
+	var existingIsAdmin bool
+	var existingGoogleID sql.NullString
+	err = d.conn.QueryRow(`SELECT id, is_admin, google_id FROM users WHERE LOWER(email) = ?`, cleanEmail).Scan(&id, &existingIsAdmin, &existingGoogleID)
 	if err == nil {
-		// Link google_id and update display_name if empty
+		if existingIsAdmin {
+			return 0, fmt.Errorf("cannot auto-link Google account to privileged admin account")
+		}
+		if existingGoogleID.Valid && existingGoogleID.String != "" && existingGoogleID.String != googleID {
+			return 0, fmt.Errorf("email is already linked to a different Google account")
+		}
 		_, _ = d.conn.Exec(`UPDATE users SET google_id = ?, display_name = CASE WHEN display_name = '' THEN ? ELSE display_name END WHERE id = ?`, googleID, displayName, id)
 		return id, nil
 	}

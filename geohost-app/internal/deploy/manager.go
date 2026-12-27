@@ -756,6 +756,15 @@ func (m *Manager) deployDynamicWorkspace(
 		m.flushLogs(deployID)
 		return fmt.Errorf("security policy violation: %s", report.BlockReason)
 	}
+	if report.Decision == scanner.DecisionManualReview {
+		_ = m.DB.UpdateDeploymentStatus(deployID, "pending", "", "Queued for manual security review", report.Score, report.ToJSON(), fileSize, true)
+		_, _ = m.DB.Conn().Exec(`UPDATE projects SET status = 'pending', scan_score = ?, scan_report = ? WHERE id = ? AND status != 'approved'`,
+			report.Score, report.ToJSON(), project.ID)
+		m.DB.RecordAuditLog(&project.ID, "deploy.dynamic_queued_review", actorID, fmt.Sprintf("score=%d", report.Score))
+		m.emitLog(deployID, fmt.Sprintf("QUEUED: Dynamic security score %d/100 requires manual admin review before build.", report.Score))
+		m.flushLogs(deployID)
+		return nil
+	}
 
 	// 1b. Optional geohost.toml config-as-code auto-detection & live edge routing hot-reload
 	if ghCfg := m.maybeApplyGeoHostConfig(project, deployID, sourceDir); ghCfg != nil && project.ContainerPort <= 0 && ghCfg.Runtime.Port > 0 {

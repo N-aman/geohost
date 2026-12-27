@@ -21,11 +21,16 @@ type googleAuthRequest struct {
 // auto-registers the user or links their account, and issues a standard session cookie.
 func GoogleLoginHandler(database *db.DB, clientID string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if strings.TrimSpace(clientID) == "" {
+			http.Error(w, "google oauth is not configured", http.StatusServiceUnavailable)
+			return
+		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 
+		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 		var req googleAuthRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Credential) == "" {
 			http.Error(w, "credential token required", http.StatusBadRequest)

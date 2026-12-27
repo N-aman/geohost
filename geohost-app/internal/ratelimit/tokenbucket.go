@@ -45,19 +45,51 @@ func (tb *TokenBucket) Allow() bool {
 	return false
 }
 
-// IPTokenBucketLimiter manages per-IP rate limiters in memory with periodic eviction.
+const (
+	maxLimiterBuckets = 20000
+	bucketStaleAfter  = 10 * time.Minute
+)
+
+// IPTokenBucketLimiter manages per-IP rate limiters in memory with bounded size & lazy eviction.
 type IPTokenBucketLimiter struct {
 	capacity   float64
 	refillRate float64
 	buckets    sync.Map
+	count      int64
+	lastSweep  sync.Mutex
+	sweptAt    time.Time
 }
 
 func NewIPLimiter(capacity, refillRate float64) *IPTokenBucketLimiter {
-	limiter := &IPTokenBucketLimiter{
+	return &IPTokenBucketLimiter{
 		capacity:   capacity,
 		refillRate: refillRate,
+		sweptAt:    time.Now(),
 	}
-	return limiter
+}
+
+func (l *IPTokenBucketLimiter) maybeSweep() {
+	l.lastSweep.Lock()
+	defer l.lastSweep.Unlock()
+	if time.Since(l.sweptAt) < time.Minute && l.count < maxLimiterBuckets {
+		return
+	}
+	l.sweptAt = time.Now()
+	now := time.Now()
+	var n int64
+	l.buckets.Range(func(k, v any) bool {
+		tb := v.(*TokenBucket)
+		tb.mu.Lock()
+		stale := now.Sub(tb.lastRefill) > bucketStaleAfter
+		tb.mu.Unlock()
+		if stale || n >= maxLimiterBuckets {
+			l.buckets.Delete(k)
+			return true
+		}
+		n++
+		return true
+	})
+	l.count = n
 }
 
 // Allow checks if the given IP address is allowed to proceed.
@@ -65,9 +97,14 @@ func (l *IPTokenBucketLimiter) Allow(ip string) bool {
 	if ip == "" {
 		return true
 	}
+	l.maybeSweep()
 	val, ok := l.buckets.Load(ip)
 	if !ok {
-		val, _ = l.buckets.LoadOrStore(ip, NewTokenBucket(l.capacity, l.refillRate))
+		actual, loaded := l.buckets.LoadOrStore(ip, NewTokenBucket(l.capacity, l.refillRate))
+		val = actual
+		if !loaded {
+			l.count++
+		}
 	}
 	bucket := val.(*TokenBucket)
 	return bucket.Allow()

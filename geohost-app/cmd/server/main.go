@@ -162,12 +162,29 @@ func main() {
 		Deployer:          deployer,
 	}))
 
-	// 3. Authentication & OAuth Endpoints
-	mux.HandleFunc("/register", handlers.RegisterHandler(database))
-	mux.HandleFunc("/signup", handlers.RegisterHandler(database))
-	mux.HandleFunc("/login", handlers.LoginHandler(database))
-	mux.HandleFunc("/admin/login", handlers.AdminLoginHandler(database))
-	mux.HandleFunc("/auth/google", handlers.GoogleLoginHandler(database, cfg.GoogleClientID))
+	// 3. Authentication & OAuth Endpoints (per-IP rate-limited using bounded LRU-like bucket sweeper)
+	authLimiter := ratelimit.NewIPLimiter(20, 1.0) // burst 20, refill 1 req/s per IP
+	withRateLimit := func(lim *ratelimit.IPTokenBucketLimiter, next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			ip := r.Header.Get("CF-Connecting-IP")
+			if ip == "" {
+				ip = r.Header.Get("X-Real-IP")
+			}
+			if ip == "" {
+				ip = r.RemoteAddr
+			}
+			if !lim.Allow(ip) {
+				http.Error(w, "too many requests; please try again shortly", http.StatusTooManyRequests)
+				return
+			}
+			next(w, r)
+		}
+	}
+	mux.HandleFunc("/register", withRateLimit(authLimiter, handlers.RegisterHandler(database)))
+	mux.HandleFunc("/signup", withRateLimit(authLimiter, handlers.RegisterHandler(database)))
+	mux.HandleFunc("/login", withRateLimit(authLimiter, handlers.LoginHandler(database)))
+	mux.HandleFunc("/admin/login", withRateLimit(authLimiter, handlers.AdminLoginHandler(database)))
+	mux.HandleFunc("/auth/google", withRateLimit(authLimiter, handlers.GoogleLoginHandler(database, cfg.GoogleClientID)))
 	mux.HandleFunc("/auth/google/client-id", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"client_id": cfg.GoogleClientID})
@@ -182,8 +199,9 @@ func main() {
 	}
 	mux.HandleFunc("/auth/github", handlers.GitHubAuthStartHandler(ghDeps))
 	mux.HandleFunc("/auth/github/callback", handlers.GitHubAuthCallbackHandler(ghDeps))
-	mux.HandleFunc("/webhooks/github", handlers.GitHubWebhookHandler(ghDeps))
-	mux.HandleFunc("/webhooks/github/", handlers.GitHubWebhookHandler(ghDeps))
+	hookLimiter := ratelimit.NewIPLimiter(60, 5.0)
+	mux.HandleFunc("/webhooks/github", withRateLimit(hookLimiter, handlers.GitHubWebhookHandler(ghDeps)))
+	mux.HandleFunc("/webhooks/github/", withRateLimit(hookLimiter, handlers.GitHubWebhookHandler(ghDeps)))
 
 	mux.HandleFunc("/logout", handlers.LogoutHandler(database))
 	mux.HandleFunc("/me", handlers.MeHandler(database))

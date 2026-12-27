@@ -629,6 +629,21 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 			return
 		}
 
+		// Enforce API token scope separation: read-only tokens cannot mutate state,
+		// trigger deploys, open interactive PTYs, or manage secrets/DBs.
+		authMethod, _ := r.Context().Value(authMethodContextKey).(string)
+		scopes, _ := r.Context().Value(scopesContextKey).(string)
+		if authMethod == "token" && !hasScope(scopes, "deploy") {
+			if isMutatingMethod(r.Method) {
+				WriteJSONError(w, http.StatusForbidden, "API token missing required scope: deploy")
+				return
+			}
+			if len(parts) >= 2 && (parts[1] == "workspace" || parts[1] == "captures") {
+				WriteJSONError(w, http.StatusForbidden, "API token missing required scope: deploy")
+				return
+			}
+		}
+
 		if len(parts) == 1 {
 			switch r.Method {
 			case http.MethodGet:
@@ -1623,6 +1638,10 @@ func DeploymentRouterHandler(deps APIv1Deps) http.HandlerFunc {
 			proj, _ := deps.DB.GetProjectDetail(dep.ProjectID)
 			if proj == nil {
 				WriteJSONError(w, http.StatusNotFound, "project not found")
+				return
+			}
+			if strings.TrimSpace(proj.RepoURL) == "" {
+				WriteJSONError(w, http.StatusBadRequest, "auto-heal redeploy is only supported for Git-connected projects; please upload a new build archive")
 				return
 			}
 			if req.PatchID == "bind-all-interfaces" {

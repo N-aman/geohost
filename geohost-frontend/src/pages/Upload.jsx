@@ -194,15 +194,36 @@ export default function Upload() {
 
   const streamLogs = (deploymentId) => {
     setBuildLogs('')
+    let finished = false
+    const startPollFallback = () => {
+      const timer = setInterval(async () => {
+        if (finished) { clearInterval(timer); return }
+        try {
+          const r = await fetch(`/api/v1/deployments/${deploymentId}/logs`, { credentials: 'include' })
+          if (!r.ok) return
+          const d = await r.json()
+          if (typeof d.logs === 'string') setBuildLogs(d.logs)
+          if (d.status === 'live') { finished = true; clearInterval(timer); setPhase('success') }
+          else if (d.status === 'pending') { finished = true; clearInterval(timer); setPhase('review') }
+          else if (d.status === 'failed' || d.status === 'rejected') { finished = true; clearInterval(timer); setPhase('failed') }
+        } catch {
+          // keep polling briefly on transient network hiccups
+        }
+      }, 2500)
+    }
     const es = new EventSource(`/api/v1/deployments/${deploymentId}/logs?stream=1`, { withCredentials: true })
     es.onmessage = (e) => setBuildLogs(prev => prev + e.data + '\n')
     es.addEventListener('done', (e) => {
+      finished = true
       es.close()
       if (e.data === 'live') setPhase('success')
       else if (e.data === 'pending') setPhase('review')
       else setPhase('failed')
     })
-    es.onerror = () => es.close()
+    es.onerror = () => {
+      es.close()
+      if (!finished) startPollFallback()
+    }
   }
 
   const isSubdomainValid = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(subdomain)
@@ -232,6 +253,7 @@ export default function Upload() {
 
     try {
       setPhase('uploading')
+      const idemKey = `dep-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
       let res
 
       if (tab === 'archive') {
@@ -252,11 +274,11 @@ export default function Upload() {
           fd.append('files', f)
           fd.append('paths', f.webkitRelativePath || f.name)
         })
-        res = await fetch('/api/v1/deploy/files', { method: 'POST', credentials: 'include', body: fd })
+        res = await fetch('/api/v1/deploy/files', { method: 'POST', credentials: 'include', headers: { 'Idempotency-Key': idemKey }, body: fd })
       } else if (tab === 'inline') {
         res = await fetch('/api/v1/deploy/inline', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idemKey },
           credentials: 'include',
           body: JSON.stringify({ subdomain: cleanSub, project_type: projectType, is_public: isPublic, files: inlineFiles }),
         })
@@ -265,7 +287,7 @@ export default function Upload() {
         if (tab === 'git' && !repoUrl.trim().startsWith('https://')) throw new Error('Provide a public https:// Git repository URL.')
         res = await fetch('/api/v1/deploy/git', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idemKey },
           credentials: 'include',
           body: JSON.stringify({
             subdomain: cleanSub,

@@ -58,7 +58,6 @@ var allowedExtensionlessFiles = map[string]bool{
 	"_headers":   true,
 	".gitignore": true,
 	".dockerignore": true,
-	".npmrc":     true,
 	".nvmrc":     true,
 	".node-version": true,
 	".python-version": true,

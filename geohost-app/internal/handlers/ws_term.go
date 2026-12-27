@@ -21,17 +21,22 @@ var wsUpgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
 	CheckOrigin: func(r *http.Request) bool {
+		// SECURITY: Strictly allow ONLY exact control-plane host origin (NEVER *.geohost.site)
+		// to block Cross-Site WebSocket Hijacking (CSWSH) from untrusted tenant subdomains.
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin == "" {
-			return true
+			return false
 		}
 		u, err := url.Parse(origin)
 		if err != nil {
 			return false
 		}
+		if u.Scheme != "https" && u.Scheme != "http" {
+			return false
+		}
 		host := strings.ToLower(strings.TrimSpace(u.Host))
 		reqHost := strings.ToLower(strings.TrimSpace(r.Host))
-		return host == reqHost || strings.HasSuffix(host, ".geohost.site") || host == "geohost.site"
+		return host == reqHost
 	},
 }
 

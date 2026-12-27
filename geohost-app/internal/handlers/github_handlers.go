@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -89,7 +90,7 @@ func GitHubAuthCallbackHandler(deps GitHubDeps) http.HandlerFunc {
 			MaxAge:   -1,
 		})
 
-		if err != nil || stateCookie.Value == "" || stateQuery != stateCookie.Value || code == "" {
+		if err != nil || stateCookie.Value == "" || subtle.ConstantTimeCompare([]byte(stateQuery), []byte(stateCookie.Value)) != 1 || code == "" {
 			http.Redirect(w, r, "/login?error=invalid_github_state", http.StatusFound)
 			return
 		}
@@ -399,8 +400,11 @@ func (deps GitHubDeps) handlePullRequestEvent(w http.ResponseWriter, r *http.Req
 		PullRequest struct {
 			Title string `json:"title"`
 			Head  struct {
-				Ref string `json:"ref"`
-				SHA string `json:"sha"`
+				Ref  string `json:"ref"`
+				SHA  string `json:"sha"`
+				Repo struct {
+					FullName string `json:"full_name"`
+				} `json:"repo"`
 			} `json:"head"`
 		} `json:"pull_request"`
 		Repository struct {
@@ -470,9 +474,21 @@ func (deps GitHubDeps) handlePullRequestEvent(w http.ResponseWriter, r *http.Req
 		}
 
 		if action == "opened" || action == "synchronize" || action == "reopened" {
+			// SECURITY: Verify repository matches on per-project webhooks and refuse to auto-build
+			// or clone production Postgres DBs for untrusted fork pull requests.
+			if parent.RepoFullName != "" && prPayload.Repository.FullName != "" &&
+				!strings.EqualFold(parent.RepoFullName, prPayload.Repository.FullName) {
+				continue
+			}
+			headRepo := strings.TrimSpace(prPayload.PullRequest.Head.Repo.FullName)
+			if headRepo != "" && !strings.EqualFold(headRepo, prPayload.Repository.FullName) {
+				deps.DB.RecordAuditLog(&parent.ID, "preview.fork_blocked", nil,
+					fmt.Sprintf("pr=%d head_repo=%s (manual approval required)", prNum, headRepo))
+				continue
+			}
 			previewSub := fmt.Sprintf("pr-%d-%s", prNum, parent.Subdomain)
 			if len(previewSub) > 63 {
-				previewSub = previewSub[:63]
+				previewSub = strings.TrimRight(previewSub[:63], "-")
 			}
 			previewProj, _ := deps.DB.FindPreviewProject(parent.ID, prNum)
 			if previewProj == nil {

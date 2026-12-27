@@ -57,8 +57,13 @@ func ResolveSafeWorkspacePath(root, rel string) (string, error) {
 	if full != absRoot && !strings.HasPrefix(full, absRoot+string(os.PathSeparator)) {
 		return "", fmt.Errorf("path escapes workspace")
 	}
-	if info, err := os.Lstat(full); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("symlinks are blocked in browser workspace")
+	// Check every ancestor segment between absRoot and full so symlinked parent dirs cannot escape.
+	cur := absRoot
+	for _, seg := range strings.Split(filepath.ToSlash(clean), "/") {
+		cur = filepath.Join(cur, seg)
+		if info, err := os.Lstat(cur); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("symlinks are blocked in browser workspace")
+		}
 	}
 	return full, nil
 }

@@ -90,6 +90,16 @@ func (s *SafetyScanner) ScanDirectory(dirPath string) (*ScanReport, error) {
 		ext := strings.ToLower(filepath.Ext(path))
 		rel, _ := filepath.Rel(dirPath, path)
 
+		// Guard against OOM from huge single files during static inspection
+		if info.Size() > 4*1024*1024 {
+			report.Findings = append(report.Findings, Finding{
+				Severity: "warn",
+				File:     rel,
+				Message:  "File exceeds 4 MB static scan limit; skipped content inspection",
+			})
+			return nil
+		}
+
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err

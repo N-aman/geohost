@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { useParams, useNavigate, Link } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom'
 import StatusBadge from '../components/StatusBadge'
 import Toast from '../components/Toast'
 import SandboxTerminal from '../components/SandboxTerminal'
@@ -7,9 +7,21 @@ import SandboxTerminal from '../components/SandboxTerminal'
 export default function ProjectDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const logRef = useRef(null)
 
-  const [tab, setTab] = useState('deployments')
+  const [tab, setTabState] = useState(searchParams.get('tab') || 'deployments')
+  const setTab = (next) => {
+    setTabState(next)
+    setSearchParams(prev => {
+      const sp = new URLSearchParams(prev)
+      sp.set('tab', next)
+      return sp
+    }, { replace: true })
+  }
+  const [tomlRaw, setTomlRaw] = useState('')
+  const [tomlParsed, setTomlParsed] = useState(null)
+  const [tomlBusy, setTomlBusy] = useState(false)
   const [project, setProject] = useState(null)
   const [deployments, setDeployments] = useState([])
   const [envVars, setEnvVars] = useState([])
@@ -187,6 +199,14 @@ export default function ProjectDetail() {
         .then(r => (r.ok ? r.json() : null))
         .then(d => d?.files && setWsFiles(d.files))
         .catch(() => {})
+      fetch(`/api/v1/projects/${id}/config`, { credentials: 'include' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => {
+          if (!d) return
+          setTomlRaw(d.raw || '')
+          setTomlParsed(d.parsed || null)
+        })
+        .catch(() => {})
     } catch (err) {
       setToast({ type: 'error', message: err.message })
     } finally {
@@ -195,6 +215,25 @@ export default function ProjectDetail() {
   }
 
   useEffect(() => { loadAll() }, [id])
+
+  // Auto-poll deployments while any build is queued or actively building
+  useEffect(() => {
+    const busy = deployments.some(d => d.status === 'queued' || d.status === 'building')
+    if (!busy) return
+    const timer = setInterval(async () => {
+      try {
+        const r = await fetch(`/api/v1/projects/${id}/deployments`, { credentials: 'include' })
+        if (r.ok) {
+          const list = await r.json()
+          setDeployments(list)
+          if (!list.some(d => d.status === 'queued' || d.status === 'building')) loadAll()
+        }
+      } catch {
+        // ignore transient poll hiccup
+      }
+    }, 3000)
+    return () => clearInterval(timer)
+  }, [deployments, id])
 
   const openLogs = async (depId) => {
     setSelectedManifest(null)
@@ -1029,6 +1068,10 @@ export default function ProjectDetail() {
                     body: JSON.stringify({ domain: egressCheckHost.trim() }),
                   })
                   if (res.ok) setEgressCheckRes(await res.json())
+                  else {
+                    const errD = await res.json().catch(() => ({}))
+                    setToast({ type: 'error', message: errD.error || 'Egress check failed' })
+                  }
                 }}>Test Egress Policy</button>
               </div>
               {egressCheckRes && (
@@ -1890,7 +1933,77 @@ export default function ProjectDetail() {
               <input type="url" className="form-input" placeholder="https://discord.com/api/webhooks/... or https://hooks.slack.com/..." value={notifyURL} onChange={e => setNotifyURL(e.target.value)} style={{ flex: 1, minWidth: '240px', fontFamily: 'var(--font-mono)' }} />
               <button type="submit" className="btn-primary">Save Webhook</button>
               {notifyConfigured && <button type="button" onClick={handleTestNotify} className="btn-secondary">Send Test Alert</button>}
+              {notifyConfigured && (
+                <button
+                  type="button"
+                  className="btn-danger"
+                  onClick={async () => {
+                    const r = await fetch(`/api/v1/projects/${project.id}/notifications`, { method: 'DELETE', credentials: 'include' })
+                    if (!r.ok) {
+                      setToast({ type: 'error', message: 'Failed clearing webhook' })
+                      return
+                    }
+                    setNotifyConfigured(false)
+                    setNotifyURL('')
+                    setToast({ type: 'success', message: 'Notification webhook cleared.' })
+                  }}
+                >
+                  Clear
+                </button>
+              )}
             </form>
+          </div>
+
+          <div className="inst-panel">
+            <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>Config-as-Code (<code>geohost.toml</code>) — Instant Edge Hot-Reload</h3>
+            <p style={{ margin: '0 0 10px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+              Declarative redirects (<code>:splat</code>), custom response headers, crons, and build/runtime overrides. Enforced with zero reload for both static (<code>X-Accel-Redirect</code>) and dynamic sites.
+            </p>
+            <textarea
+              className="form-input"
+              rows={8}
+              value={tomlRaw}
+              onChange={e => setTomlRaw(e.target.value)}
+              placeholder={`[[redirects]]\nfrom = "/old/*"\nto = "/new/:splat"\nstatus = 301\n\n[[headers]]\npath = "/api/*"\nCache-Control = "no-store"`}
+              style={{ width: '100%', fontFamily: 'var(--font-mono)', fontSize: '11px', marginBottom: '10px', resize: 'vertical' }}
+            />
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={tomlBusy}
+                onClick={async () => {
+                  setTomlBusy(true)
+                  try {
+                    const r = await fetch(`/api/v1/projects/${project.id}/config`, {
+                      method: 'PUT', credentials: 'include',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ raw: tomlRaw }),
+                    })
+                    const d = await r.json().catch(() => ({}))
+                    if (!r.ok) throw new Error(d.error || 'Failed applying geohost.toml')
+                    setTomlParsed(d.parsed || null)
+                    setToast({ type: 'success', message: d.status === 'cleared' ? 'geohost.toml cleared.' : 'geohost.toml validated & hot-reloaded live.' })
+                  } catch (err) {
+                    setToast({ type: 'error', message: err.message })
+                  } finally {
+                    setTomlBusy(false)
+                  }
+                }}
+              >
+                Validate &amp; Hot-Reload
+              </button>
+              {tomlRaw && (
+                <button type="button" className="btn-secondary" disabled={tomlBusy} onClick={() => setTomlRaw('')}>
+                  Clear Editor
+                </button>
+              )}
+              {tomlParsed && (
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)' }}>
+                  Active: {tomlParsed.redirects?.length || 0} redirect(s) · {tomlParsed.headers?.length || 0} header rule(s) · {tomlParsed.crons?.length || 0} cron(s)
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="inst-panel">
