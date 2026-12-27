@@ -42,6 +42,13 @@ export default function ProjectDetail() {
   const [snapRunning, setSnapRunning] = useState(false)
   const [healReport, setHealReport] = useState(null)
   const [healing, setHealing] = useState(false)
+  const [wsFiles, setWsFiles] = useState([])
+  const [wsActivePath, setWsActivePath] = useState('')
+  const [wsContent, setWsContent] = useState('')
+  const [wsNewFile, setWsNewFile] = useState('')
+  const [wsCmd, setWsCmd] = useState('')
+  const [wsTerm, setWsTerm] = useState([])
+  const [wsBusy, setWsBusy] = useState(false)
   const [rotateDraft, setRotateDraft] = useState({})
   const [rotating, setRotating] = useState(false)
   const [domains, setDomains] = useState([])
@@ -174,6 +181,10 @@ export default function ProjectDetail() {
       fetch(`/api/v1/projects/${id}/snapshot`, { credentials: 'include' })
         .then(r => (r.ok ? r.json() : null))
         .then(d => d?.has_benchmark && setSnapBench(d.last))
+        .catch(() => {})
+      fetch(`/api/v1/projects/${id}/workspace/files`, { credentials: 'include' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => d?.files && setWsFiles(d.files))
         .catch(() => {})
     } catch (err) {
       setToast({ type: 'error', message: err.message })
@@ -617,6 +628,7 @@ export default function ProjectDetail() {
     { id: 'env', label: `Env Vars (${envVars.length}${missingEnv.length ? ` · ${missingEnv.length} missing` : ''})` },
     { id: 'domains', label: `Custom Domains (${domains.length})` },
     ...(isDynamic ? [{ id: 'runtime', label: 'Container Runtime' }, { id: 'replay', label: `Replay Debugger${captures.length ? ` (${captures.length})` : ''}` }] : []),
+    { id: 'workspace', label: 'Cloud Workspace' },
     { id: 'settings', label: 'Settings' },
   ]
 
@@ -1476,6 +1488,171 @@ export default function ProjectDetail() {
                 <div>RAM State: <strong style={{ color: snapBench.state_preserved ? 'var(--state-live)' : 'var(--state-danger)' }}>{snapBench.counter_before} → {snapBench.counter_after_now} → {snapBench.counter_after_500ms} ({snapBench.state_preserved ? 'PRESERVED' : 'MISMATCH'})</strong></div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* LIVE CLOUD WORKSPACE (FILE TREE + EDITOR + gVisor TERMINAL + PREVIEW) */}
+      {tab === 'workspace' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div className="inst-panel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '15px' }}>Live Cloud Workspace (Browser IDE + gVisor Sandbox)</h3>
+              <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                Edit source files directly, execute commands in an ephemeral <code>runsc --network=none --read-only</code> sandbox, and ship straight to production.
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={!wsActivePath || wsBusy}
+                onClick={async () => {
+                  setWsBusy(true)
+                  try {
+                    const res = await fetch(`/api/v1/projects/${project.id}/workspace/file`, {
+                      method: 'PUT', credentials: 'include',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ path: wsActivePath, content: wsContent }),
+                    })
+                    if (res.ok) setToast({ type: 'success', message: `Saved ${wsActivePath}` })
+                    else setToast({ type: 'error', message: (await res.json().catch(() => ({}))).error || 'Save failed' })
+                  } finally { setWsBusy(false) }
+                }}
+              >
+                Save File
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={wsBusy}
+                onClick={async () => {
+                  setWsBusy(true)
+                  try {
+                    const res = await fetch(`/api/v1/projects/${project.id}/workspace/ship`, { method: 'POST', credentials: 'include' })
+                    const d = await res.json().catch(() => ({}))
+                    if (!res.ok) setToast({ type: 'error', message: d.error || 'Ship failed' })
+                    else {
+                      setToast({ type: 'success', message: `Shipped deploy #${d.deployment_id} (${d.status})!` })
+                      loadAll()
+                    }
+                  } finally { setWsBusy(false) }
+                }}
+              >
+                Ship to Production →
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '220px minmax(360px, 1fr)', gap: '12px', alignItems: 'stretch' }}>
+            <div className="inst-panel" style={{ padding: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-tertiary)', fontWeight: 700 }}>FILES ({wsFiles.length})</div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  const fp = wsNewFile.trim()
+                  if (!fp) return
+                  const res = await fetch(`/api/v1/projects/${project.id}/workspace/file`, {
+                    method: 'PUT', credentials: 'include',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path: fp, content: '' }),
+                  })
+                  if (res.ok) {
+                    setWsNewFile('')
+                    setWsActivePath(fp)
+                    setWsContent('')
+                    const lr = await fetch(`/api/v1/projects/${project.id}/workspace/files`, { credentials: 'include' })
+                    if (lr.ok) setWsFiles((await lr.json()).files || [])
+                  } else {
+                    setToast({ type: 'error', message: (await res.json().catch(() => ({}))).error || 'Invalid file name' })
+                  }
+                }}
+                style={{ display: 'flex', gap: '4px', marginBottom: '4px' }}
+              >
+                <input className="form-input" placeholder="new-file.js" value={wsNewFile} onChange={e => setWsNewFile(e.target.value)} style={{ fontSize: '11px', padding: '4px 6px', fontFamily: 'var(--font-mono)' }} />
+                <button type="submit" className="btn-secondary" style={{ fontSize: '11px', padding: '4px 8px' }}>+</button>
+              </form>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', maxHeight: '360px', overflowY: 'auto' }}>
+                {wsFiles.map(f => (
+                  <button
+                    key={f.path}
+                    type="button"
+                    onClick={async () => {
+                      const res = await fetch(`/api/v1/projects/${project.id}/workspace/file?path=${encodeURIComponent(f.path)}`, { credentials: 'include' })
+                      if (res.ok) {
+                        const d = await res.json()
+                        setWsActivePath(d.path)
+                        setWsContent(d.content)
+                      }
+                    }}
+                    style={{
+                      textAlign: 'left', fontFamily: 'var(--font-mono)', fontSize: '11px', padding: '5px 8px',
+                      borderRadius: 'var(--radius-sm)', border: 'none', cursor: 'pointer',
+                      background: wsActivePath === f.path ? 'var(--bg-surface-2)' : 'transparent',
+                      color: wsActivePath === f.path ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {f.path}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div className="inst-panel" style={{ padding: '10px' }}>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-tertiary)', marginBottom: '6px' }}>
+                  {wsActivePath ? `Editing: ${wsActivePath} (${wsContent.length} bytes)` : 'Select or create a file on the left to start editing.'}
+                </div>
+                <textarea
+                  className="form-input"
+                  rows={14}
+                  value={wsContent}
+                  onChange={e => setWsContent(e.target.value)}
+                  disabled={!wsActivePath}
+                  placeholder="// Select a file to edit..."
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', lineHeight: '1.5', background: '#0b0b0a', width: '100%' }}
+                />
+              </div>
+
+              <div className="inst-panel" style={{ padding: '10px' }}>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-tertiary)', fontWeight: 700, marginBottom: '6px' }}>
+                  EPHEMERAL gVisor SANDBOX TERMINAL (runsc · --network=none · --read-only · 192 MB RAM)
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault()
+                    const cmd = wsCmd.trim()
+                    if (!cmd) return
+                    setWsCmd('')
+                    setWsBusy(true)
+                    try {
+                      const res = await fetch(`/api/v1/projects/${project.id}/workspace/exec`, {
+                        method: 'POST', credentials: 'include',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ command: cmd }),
+                      })
+                      const d = await res.json().catch(() => ({}))
+                      setWsTerm(prev => [...prev.slice(-15), { cmd, ...d }])
+                    } finally { setWsBusy(false) }
+                  }}
+                  style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}
+                >
+                  <input className="form-input" placeholder="ls -la && node -v" value={wsCmd} onChange={e => setWsCmd(e.target.value)} style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: '11px' }} />
+                  <button type="submit" disabled={wsBusy} className="btn-secondary">Run</button>
+                </form>
+                <div style={{ background: '#0b0b0a', borderRadius: 'var(--radius-sm)', padding: '8px', fontFamily: 'var(--font-mono)', fontSize: '11px', maxHeight: '180px', overflowY: 'auto' }}>
+                  {wsTerm.length === 0 ? (
+                    <span style={{ color: 'var(--text-tertiary)' }}>Run any command safely against /workspace (read-only mount inside gVisor).</span>
+                  ) : wsTerm.map((t, i) => (
+                    <div key={i} style={{ marginBottom: '8px' }}>
+                      <div style={{ color: 'var(--accent-primary)' }}>$ {t.cmd} <span style={{ color: 'var(--text-tertiary)', fontSize: '10px' }}>({t.runtime} · exit {t.exit_code} · {t.duration_ms}ms)</span></div>
+                      {t.stdout && <pre style={{ margin: '2px 0 0', whiteSpace: 'pre-wrap' }}>{t.stdout}</pre>}
+                      {t.stderr && <pre style={{ margin: '2px 0 0', color: 'var(--state-danger)', whiteSpace: 'pre-wrap' }}>{t.stderr}</pre>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}

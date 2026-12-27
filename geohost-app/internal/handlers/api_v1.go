@@ -923,6 +923,13 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 			}
 			handleProjectSnapshot(deps, w, r, uid, project, sub)
 
+		case "workspace":
+			sub := ""
+			if len(parts) > 2 {
+				sub = strings.Join(parts[2:], "/")
+			}
+			handleProjectWorkspace(deps, w, r, uid, project, sub)
+
 		default:
 			WriteJSONError(w, http.StatusNotFound, "unknown project endpoint")
 		}
