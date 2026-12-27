@@ -282,18 +282,22 @@ func Clone(ctx context.Context, opts Options) (*CloneResult, error) {
 		return nil, fmt.Errorf("git clone failed: %s (%w)", msg, err)
 	}
 
+	return finalizeClonedRepo(cctx, opts.DestDir, opts.MaxBytes)
+}
+
+func finalizeClonedRepo(ctx context.Context, destDir string, maxBytes int64) (*CloneResult, error) {
 	// Extract commit SHA & subject before removing .git
-	sha, msg := readHeadCommit(cctx, opts.DestDir)
+	sha, msg := readHeadCommit(ctx, destDir)
 
 	// Always strip .git directory so hooks, objects, or config can never persist
-	_ = os.RemoveAll(filepath.Join(opts.DestDir, ".git"))
+	_ = os.RemoveAll(filepath.Join(destDir, ".git"))
 
 	// Enforce total size cap and remove any symlinks defensively
 	res := &CloneResult{
 		CommitSHA: sha,
 		CommitMsg: msg,
 	}
-	err = filepath.WalkDir(opts.DestDir, func(path string, d fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(destDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -309,13 +313,13 @@ func Clone(ctx context.Context, opts Options) (*CloneResult, error) {
 		}
 		res.TotalSize += info.Size()
 		res.FileCount++
-		if res.TotalSize > opts.MaxBytes {
-			return fmt.Errorf("cloned repository exceeds size cap of %d bytes", opts.MaxBytes)
+		if res.TotalSize > maxBytes {
+			return fmt.Errorf("cloned repository exceeds size cap of %d bytes", maxBytes)
 		}
 		return nil
 	})
 	if err != nil {
-		_ = os.RemoveAll(opts.DestDir)
+		_ = os.RemoveAll(destDir)
 		return nil, err
 	}
 

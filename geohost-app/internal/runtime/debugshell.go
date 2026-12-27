@@ -47,6 +47,28 @@ func NewDebugShellManager(rt *Manager) *DebugShellManager {
 	}
 }
 
+func (d *DebugShellManager) sweepExpired() {
+	now := time.Now().UTC()
+	var expired []*DebugSession
+	d.mu.Lock()
+	for id, s := range d.sessions {
+		if now.After(s.ExpiresAt) {
+			expired = append(expired, s)
+			delete(d.sessions, id)
+			if d.byOwner[s.OwnerID] == id {
+				delete(d.byOwner, s.OwnerID)
+			}
+		}
+	}
+	d.mu.Unlock()
+	for _, s := range expired {
+		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = d.rt.StopAndRemove(cctx, s.ContainerID)
+		cancel()
+		log.Printf("debugshell: expired TTL sandbox %s (deploy #%d) removed", s.ContainerID, s.DeploymentID)
+	}
+}
+
 // StartReaper tears down expired debug sandboxes automatically every 15s.
 func (d *DebugShellManager) StartReaper(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
@@ -57,25 +79,7 @@ func (d *DebugShellManager) StartReaper(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				now := time.Now().UTC()
-				var expired []*DebugSession
-				d.mu.Lock()
-				for id, s := range d.sessions {
-					if now.After(s.ExpiresAt) {
-						expired = append(expired, s)
-						delete(d.sessions, id)
-						if d.byOwner[s.OwnerID] == id {
-							delete(d.byOwner, s.OwnerID)
-						}
-					}
-				}
-				d.mu.Unlock()
-				for _, s := range expired {
-					cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					_ = d.rt.StopAndRemove(cctx, s.ContainerID)
-					cancel()
-					log.Printf("debugshell: expired TTL sandbox %s (deploy #%d) removed", s.ContainerID, s.DeploymentID)
-				}
+				d.sweepExpired()
 			}
 		}
 	}()

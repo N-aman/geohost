@@ -49,50 +49,53 @@ func GoogleLoginHandler(database *db.DB, clientID string) http.HandlerFunc {
 			return
 		}
 
-		emailVal, ok := payload.Claims["email"].(string)
-		if !ok || emailVal == "" {
-			http.Error(w, "email claim missing from token", http.StatusUnauthorized)
-			return
-		}
-		email := strings.ToLower(strings.TrimSpace(emailVal))
-
-		verified, _ := payload.Claims["email_verified"].(bool)
-		if !verified {
-			http.Error(w, "google email is not verified", http.StatusUnauthorized)
-			return
-		}
-
-		name, _ := payload.Claims["name"].(string)
-		googleSub := payload.Subject // unique immutable Google account ID
-
-		userID, err := database.FindOrCreateGoogleUser(email, googleSub, name)
-		if err != nil {
-			log.Printf("auth_google: failed creating user for %s: %v", email, err)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-			return
-		}
-
-		token, err := database.CreateSession(userID, sessionTTL)
-		if err != nil {
-			log.Printf("auth_google: failed creating session: %v", err)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-			return
-		}
-
-		http.SetCookie(w, &http.Cookie{
-			Name:     sessionCookieName,
-			Value:    token,
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   true,
-			SameSite: http.SameSiteStrictMode,
-			MaxAge:   int(sessionTTL.Seconds()),
-		})
-
-		user, _ := database.GetUserByID(userID)
-
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(user)
+		finishGoogleLogin(w, database, payload.Claims, payload.Subject)
 	}
+}
+
+func finishGoogleLogin(w http.ResponseWriter, database *db.DB, claims map[string]any, googleSub string) {
+	emailVal, ok := claims["email"].(string)
+	if !ok || emailVal == "" {
+		http.Error(w, "email claim missing from token", http.StatusUnauthorized)
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(emailVal))
+
+	verified, _ := claims["email_verified"].(bool)
+	if !verified {
+		http.Error(w, "google email is not verified", http.StatusUnauthorized)
+		return
+	}
+
+	name, _ := claims["name"].(string)
+
+	userID, err := database.FindOrCreateGoogleUser(email, googleSub, name)
+	if err != nil {
+		log.Printf("auth_google: failed creating user for %s: %v", email, err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	token, err := database.CreateSession(userID, sessionTTL)
+	if err != nil {
+		log.Printf("auth_google: failed creating session: %v", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(sessionTTL.Seconds()),
+	})
+
+	user, _ := database.GetUserByID(userID)
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(user)
 }
 

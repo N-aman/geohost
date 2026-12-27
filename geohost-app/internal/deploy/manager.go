@@ -39,6 +39,7 @@ type Manager struct {
 	Runtime         *runtime.Manager
 	GitHub          *ghclient.Client
 	OnConfigApplied func(projectID int64, cfg *GeoHostConfig)
+	cloneFunc       func(ctx context.Context, opts gitclone.Options) (*gitclone.CloneResult, error)
 
 	buildSem chan struct{}
 
@@ -85,6 +86,34 @@ func (m *Manager) setRedactor(deployID int64, env map[string]string) {
 
 // StartAutoSleepReaper periodically stops idle dynamic containers past their
 // configured idle_sleep_minutes window so host RAM is reclaimed automatically.
+func (m *Manager) reapIdleProjects(ctx context.Context) {
+	if m.Runtime == nil || !m.Runtime.Capabilities().DockerAvailable {
+		return
+	}
+	idle, err := m.DB.ListIdleRunningDynamicProjects()
+	if err != nil {
+		return
+	}
+	for _, p := range idle {
+		sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		sysCfg, _ := m.DB.GetSystemsConfig(p.ID)
+		if sysCfg != nil && sysCfg.SleepMode == "pause" {
+			if err := m.Runtime.PauseContainer(sctx, p.RuntimeContainerID); err == nil {
+				_ = m.DB.SetProjectRuntime(p.ID, p.RuntimeContainerID, p.RuntimePort, "paused")
+				m.DB.RecordAuditLog(&p.ID, "runtime.auto_paused", nil, p.RuntimeContainerID)
+				log.Printf("autosleep: cgroup-paused idle container %s (project %s)", p.RuntimeContainerID, p.Subdomain)
+			}
+		} else {
+			if err := m.Runtime.StopContainer(sctx, p.RuntimeContainerID); err == nil {
+				_ = m.DB.SetProjectRuntime(p.ID, p.RuntimeContainerID, p.RuntimePort, "sleeping")
+				m.DB.RecordAuditLog(&p.ID, "runtime.auto_slept", nil, p.RuntimeContainerID)
+				log.Printf("autosleep: stopped idle container %s (project %s)", p.RuntimeContainerID, p.Subdomain)
+			}
+		}
+		cancel()
+	}
+}
+
 func (m *Manager) StartAutoSleepReaper(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	go func() {
@@ -94,34 +123,31 @@ func (m *Manager) StartAutoSleepReaper(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if m.Runtime == nil || !m.Runtime.Capabilities().DockerAvailable {
-					continue
-				}
-				idle, err := m.DB.ListIdleRunningDynamicProjects()
-				if err != nil {
-					continue
-				}
-				for _, p := range idle {
-					sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-					sysCfg, _ := m.DB.GetSystemsConfig(p.ID)
-					if sysCfg != nil && sysCfg.SleepMode == "pause" {
-						if err := m.Runtime.PauseContainer(sctx, p.RuntimeContainerID); err == nil {
-							_ = m.DB.SetProjectRuntime(p.ID, p.RuntimeContainerID, p.RuntimePort, "paused")
-							m.DB.RecordAuditLog(&p.ID, "runtime.auto_paused", nil, p.RuntimeContainerID)
-							log.Printf("autosleep: cgroup-paused idle container %s (project %s)", p.RuntimeContainerID, p.Subdomain)
-						}
-					} else {
-						if err := m.Runtime.StopContainer(sctx, p.RuntimeContainerID); err == nil {
-							_ = m.DB.SetProjectRuntime(p.ID, p.RuntimeContainerID, p.RuntimePort, "sleeping")
-							m.DB.RecordAuditLog(&p.ID, "runtime.auto_slept", nil, p.RuntimeContainerID)
-							log.Printf("autosleep: stopped idle container %s (project %s)", p.RuntimeContainerID, p.Subdomain)
-						}
-					}
-					cancel()
-				}
+				m.reapIdleProjects(ctx)
 			}
 		}
 	}()
+}
+
+func (m *Manager) reconcileEgress(ctx context.Context) {
+	if m.Runtime == nil || !m.Runtime.Capabilities().DockerAvailable {
+		return
+	}
+	cfgs, cids, err := m.DB.ListActiveEgressAllowlistProjects()
+	if err != nil {
+		return
+	}
+	for i, cfg := range cfgs {
+		var allow []string
+		for _, tok := range strings.FieldsFunc(cfg.EgressAllowlist, func(r rune) bool { return r == ',' || r == '\n' || r == ' ' }) {
+			if s := strings.TrimSpace(tok); s != "" {
+				allow = append(allow, s)
+			}
+		}
+		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		_, _ = m.Runtime.ApplyEgressPolicy(rctx, cids[i], "allowlist", allow)
+		cancel()
+	}
 }
 
 // StartEgressReconciler periodically refreshes resolved IPs for running dynamic
@@ -135,24 +161,7 @@ func (m *Manager) StartEgressReconciler(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if m.Runtime == nil || !m.Runtime.Capabilities().DockerAvailable {
-					continue
-				}
-				cfgs, cids, err := m.DB.ListActiveEgressAllowlistProjects()
-				if err != nil {
-					continue
-				}
-				for i, cfg := range cfgs {
-					var allow []string
-					for _, tok := range strings.FieldsFunc(cfg.EgressAllowlist, func(r rune) bool { return r == ',' || r == '\n' || r == ' ' }) {
-						if s := strings.TrimSpace(tok); s != "" {
-							allow = append(allow, s)
-						}
-					}
-					rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-					_, _ = m.Runtime.ApplyEgressPolicy(rctx, cids[i], "allowlist", allow)
-					cancel()
-				}
+				m.reconcileEgress(ctx)
 			}
 		}
 	}()
@@ -551,7 +560,11 @@ func (m *Manager) DeployFromGitAsync(project *db.ProjectDetail, deployID int64, 
 		defer os.RemoveAll(tmpDir)
 
 		m.emitLog(deployID, fmt.Sprintf("Cloning %s (branch: %s) with SSRF/hook defenses...", project.RepoURL, branch))
-		cloneRes, err := gitclone.Clone(ctx, gitclone.Options{
+		cloneFn := gitclone.Clone
+		if m.cloneFunc != nil {
+			cloneFn = m.cloneFunc
+		}
+		cloneRes, err := cloneFn(ctx, gitclone.Options{
 			RepoURL:   project.RepoURL,
 			Branch:    branch,
 			DestDir:   tmpDir,

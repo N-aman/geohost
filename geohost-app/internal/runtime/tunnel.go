@@ -185,26 +185,33 @@ func (h *TunnelHub) PollNext(subdomain string, ownerID int64) (*TunnelRequest, b
 			return nil, false
 		}
 	}
+	h.mu.Lock()
 	s.lastSeen = time.Now()
+	h.mu.Unlock()
 	select {
 	case req := <-s.reqCh:
+		h.mu.Lock()
 		s.lastSeen = time.Now()
+		h.mu.Unlock()
 		return &req, true
 	case <-time.After(25 * time.Second):
+		h.mu.Lock()
 		s.lastSeen = time.Now()
+		h.mu.Unlock()
 		return nil, true
 	}
 }
 
 // SubmitResponse delivers the local agent's HTTP response back to the waiting visitor.
 func (h *TunnelHub) SubmitResponse(subdomain string, ownerID int64, body io.Reader) error {
-	h.mu.RLock()
+	h.mu.Lock()
 	s, ok := h.sessions[subdomain]
-	h.mu.RUnlock()
 	if !ok || s.ownerID != ownerID {
+		h.mu.Unlock()
 		return fmt.Errorf("tunnel not found")
 	}
 	s.lastSeen = time.Now()
+	h.mu.Unlock()
 	var resp TunnelResponse
 	if err := json.NewDecoder(io.LimitReader(body, 10<<20)).Decode(&resp); err != nil {
 		return err

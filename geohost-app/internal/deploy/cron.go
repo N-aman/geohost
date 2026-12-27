@@ -13,6 +13,22 @@ import (
 
 // StartCronScheduler ticks once per minute and executes enabled project cron jobs
 // directly against each running container's loopback port with X-GeoHost-Cron: 1.
+func (m *Manager) tickCrons(ctx context.Context, utc time.Time) {
+	crons, err := m.DB.ListAllEnabledCrons()
+	if err != nil || len(crons) == 0 {
+		return
+	}
+	for _, c := range crons {
+		if runtime.CronMatches(c.Schedule, utc) {
+			go func(job db.ProjectCron) {
+				rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				_, _ = m.RunCronNow(rctx, job)
+			}(c)
+		}
+	}
+}
+
 func (m *Manager) StartCronScheduler(ctx context.Context) {
 	go func() {
 		// Align loosely to minute boundaries
@@ -30,19 +46,7 @@ func (m *Manager) StartCronScheduler(ctx context.Context) {
 					continue
 				}
 				lastMinute = minKey
-				crons, err := m.DB.ListAllEnabledCrons()
-				if err != nil || len(crons) == 0 {
-					continue
-				}
-				for _, c := range crons {
-					if runtime.CronMatches(c.Schedule, utc) {
-						go func(job db.ProjectCron) {
-							rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-							defer cancel()
-							_, _ = m.RunCronNow(rctx, job)
-						}(c)
-					}
-				}
+				m.tickCrons(ctx, utc)
 			}
 		}
 	}()

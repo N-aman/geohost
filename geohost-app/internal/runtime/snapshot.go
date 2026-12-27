@@ -42,11 +42,12 @@ type SnapshotBenchmarkResult struct {
 // gVisor (runsc) can checkpoint & restore frozen sandbox RAM over isolated
 // netns+veth pairs without dockerd deleting config.json on exit.
 type SnapshotManager struct {
-	mu      sync.Mutex
-	rootDir string
-	last    map[int64]SnapshotBenchmarkResult
-	projMu  map[int64]*sync.Mutex
-	slots   map[int]bool
+	mu          sync.Mutex
+	rootDir     string
+	last        map[int64]SnapshotBenchmarkResult
+	projMu      map[int64]*sync.Mutex
+	slots       map[int]bool
+	fetchBodyFn func(context.Context, string) (string, error)
 }
 
 func NewSnapshotManager(dataDir string) *SnapshotManager {
@@ -280,9 +281,13 @@ func (sm *SnapshotManager) RunRoundTripBenchmark(ctx context.Context, projectID 
 	if out, err := exec.CommandContext(ctx, "sudo", "runsc", "--root="+state, "--network=sandbox", "run", "--detach", "--bundle="+work, sandboxID).CombinedOutput(); err != nil {
 		return SnapshotBenchmarkResult{}, fmt.Errorf("runsc run: %s (%w)", string(out), err)
 	}
+	fetchFn := fetchHTTPBody
+	if sm.fetchBodyFn != nil {
+		fetchFn = sm.fetchBodyFn
+	}
 	var httpBefore string
 	for i := 0; i < 30; i++ {
-		if body, bErr := fetchHTTPBody(ctx, httpURL); bErr == nil && strings.HasPrefix(body, "hits=") {
+		if body, bErr := fetchFn(ctx, httpURL); bErr == nil && strings.HasPrefix(body, "hits=") {
 			httpBefore = body
 			break
 		}
@@ -319,8 +324,8 @@ func (sm *SnapshotManager) RunRoundTripBenchmark(ctx context.Context, projectID 
 	}
 	restoreMS := time.Since(tr0).Milliseconds()
 
-	httpAfter1, _ := fetchHTTPBody(ctx, httpURL)
-	httpAfter2, _ := fetchHTTPBody(ctx, httpURL)
+	httpAfter1, _ := fetchFn(ctx, httpURL)
+	httpAfter2, _ := fetchFn(ctx, httpURL)
 
 	res := SnapshotBenchmarkResult{
 		ProjectID:         projectID,
