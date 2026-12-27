@@ -66,6 +66,7 @@ func main() {
 	tunnelHub := runtime.NewTunnelHub()
 	debugMgr := runtime.NewDebugShellManager(runtimeMgr)
 	dnsPin := runtime.NewDNSPinGuard()
+	snapMgr := runtime.NewSnapshotManager(cfg.DataDir)
 	edgeProxy := edgeproxy.New(database, runtimeMgr, breakerMgr, tunnelHub, cfg.BaseDomain)
 
 	// Background Scale-to-Zero idle container reaper + DNS-drift egress reconciler + Debug Shell TTL reaper
@@ -157,6 +158,7 @@ func main() {
 		EdgeCanary:  edgeProxy.Canary,
 		EdgeCapture: edgeProxy.Capture,
 		DNSPin:      dnsPin,
+		Snapshots:   snapMgr,
 	}
 	v4Deps := handlers.V4Deps{
 		API:     apiDeps,

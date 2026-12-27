@@ -45,6 +45,7 @@ type APIv1Deps struct {
 	EdgeCanary  *edgeproxy.CanaryController
 	EdgeCapture *edgeproxy.CaptureStore
 	DNSPin      *runtime.DNSPinGuard
+	Snapshots   *runtime.SnapshotManager
 }
 
 // HealthzHandler reports service health.
@@ -914,6 +915,13 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 				branchParam = parts[2]
 			}
 			handleProjectDBBranches(deps, w, r, uid, project, branchParam)
+
+		case "snapshot":
+			sub := ""
+			if len(parts) > 2 {
+				sub = strings.Join(parts[2:], "/")
+			}
+			handleProjectSnapshot(deps, w, r, uid, project, sub)
 
 		default:
 			WriteJSONError(w, http.StatusNotFound, "unknown project endpoint")

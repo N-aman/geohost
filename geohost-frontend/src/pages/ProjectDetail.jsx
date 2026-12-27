@@ -38,6 +38,8 @@ export default function ProjectDetail() {
   const [dbBranches, setDbBranches] = useState([])
   const [newBranchName, setNewBranchName] = useState('')
   const [branchBusy, setBranchBusy] = useState(false)
+  const [snapBench, setSnapBench] = useState(null)
+  const [snapRunning, setSnapRunning] = useState(false)
   const [rotateDraft, setRotateDraft] = useState({})
   const [rotating, setRotating] = useState(false)
   const [domains, setDomains] = useState([])
@@ -166,6 +168,10 @@ export default function ProjectDetail() {
       fetch(`/api/v1/projects/${id}/db-branches`, { credentials: 'include' })
         .then(r => (r.ok ? r.json() : null))
         .then(d => d && setDbBranches(d.branches || []))
+        .catch(() => {})
+      fetch(`/api/v1/projects/${id}/snapshot`, { credentials: 'include' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => d?.has_benchmark && setSnapBench(d.last))
         .catch(() => {})
     } catch (err) {
       setToast({ type: 'error', message: err.message })
@@ -1370,6 +1376,46 @@ export default function ProjectDetail() {
           <pre style={{ background: '#0b0b0a', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', padding: '12px', fontFamily: 'var(--font-mono)', fontSize: '11px', maxHeight: '360px', overflowY: 'auto', margin: 0, whiteSpace: 'pre-wrap' }}>
             {runtimeLogs || 'Click "Logs" to fetch container stdout/stderr.'}
           </pre>
+
+          <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid var(--border-subtle)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+              <div>
+                <h4 style={{ margin: 0, fontSize: '13px' }}>Standalone gVisor Snapshot-Restore (SnapStart Engine)</h4>
+                <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  Exports a standalone OCI bundle, checkpoints frozen JS heap RAM via <code>runsc checkpoint</code>, deletes the sandbox, and restores directly from compressed memory via <code>runsc restore</code>.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={snapRunning}
+                onClick={async () => {
+                  setSnapRunning(true)
+                  try {
+                    const res = await fetch(`/api/v1/projects/${project.id}/snapshot/bench`, { method: 'POST', credentials: 'include' })
+                    const d = await res.json().catch(() => ({}))
+                    if (!res.ok) setToast({ type: 'error', message: d.error || 'Snapshot benchmark failed' })
+                    else {
+                      setSnapBench(d)
+                      setToast({ type: 'success', message: `Restored frozen gVisor RAM in ${d.restore_ms}ms (counter ${d.counter_before} → ${d.counter_after_now} → ${d.counter_after_500ms}).` })
+                    }
+                  } finally {
+                    setSnapRunning(false)
+                  }
+                }}
+              >
+                {snapRunning ? 'Checkpointing & Restoring...' : '▶ Run Live Checkpoint/Restore Proof'}
+              </button>
+            </div>
+            {snapBench && (
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', background: '#0b0b0a', padding: '10px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
+                <div>Cold Boot: <strong>{snapBench.cold_boot_ms}ms</strong></div>
+                <div>Checkpoint: <strong>{snapBench.checkpoint_ms}ms</strong> ({(snapBench.checkpoint_bytes / (1024 * 1024)).toFixed(2)} MB)</div>
+                <div>Restore: <strong style={{ color: 'var(--state-live)' }}>{snapBench.restore_ms}ms</strong></div>
+                <div>RAM State: <strong style={{ color: snapBench.state_preserved ? 'var(--state-live)' : 'var(--state-danger)' }}>{snapBench.counter_before} → {snapBench.counter_after_now} → {snapBench.counter_after_500ms} ({snapBench.state_preserved ? 'PRESERVED' : 'MISMATCH'})</strong></div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
