@@ -9,6 +9,7 @@ export default function Admin() {
   const [projects, setProjects] = useState([])
   const [auditLogs, setAuditLogs] = useState([])
   const [sysHealth, setSysHealth] = useState(null)
+  const [clusterInfo, setClusterInfo] = useState(null)
   const [dynInspect, setDynInspect] = useState(null)
   const [dynLoading, setDynLoading] = useState(false)
   const [selectedProject, setSelectedProject] = useState(null)
@@ -33,6 +34,10 @@ export default function Admin() {
   const loadSystemHealth = () => {
     setLoading(true)
     setError('')
+    fetch('/admin/cluster', { credentials: 'include' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => d && setClusterInfo(d))
+      .catch(() => {})
     fetch('/admin/system-health', { credentials: 'include' })
       .then(res => {
         if (res.status === 401 || res.status === 403) {
@@ -425,6 +430,26 @@ export default function Admin() {
                     </div>
                   )}
                 </div>
+
+                {clusterInfo && (
+                  <div className="inst-panel" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--text-secondary)', fontWeight: 600, marginBottom: '8px' }}>
+                      MULTI-REGION CLUSTER NODES ({clusterInfo.nodes?.length || 0}) · Worker Join Token:{' '}
+                      <strong style={{ color: clusterInfo.token_configured ? 'var(--state-live)' : 'var(--accent-primary)' }}>
+                        {clusterInfo.token_configured ? 'CONFIGURED' : 'SET GEOHOST_AGENT_TOKEN IN .env'}
+                      </strong>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '8px' }}>
+                      {(clusterInfo.nodes || []).map(n => (
+                        <div key={n.node_id} className="inst-panel-inset" style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                          <span><strong>{n.node_id}</strong> ({n.region} · {n.role} · {n.arch}) · gVisor: <strong>{n.gvisor_available ? 'ON' : 'OFF'}</strong></span>
+                          <span style={{ color: n.status === 'healthy' ? 'var(--state-live)' : 'var(--state-danger)', fontWeight: 700 }}>● {n.status}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <pre style={{ margin: 0, padding: '8px', background: '#0b0b0a', borderRadius: 'var(--radius-sm)', fontSize: '10px', overflowX: 'auto' }}>{clusterInfo.join_command}</pre>
+                  </div>
+                )}
               </>
             )
           })()}

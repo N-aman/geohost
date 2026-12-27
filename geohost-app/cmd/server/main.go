@@ -14,6 +14,7 @@ import (
 	"geohost/internal/analytics"
 	"geohost/internal/breaker"
 	"geohost/internal/cache"
+	"geohost/internal/cluster"
 	"geohost/internal/config"
 	gecrypto "geohost/internal/crypto"
 	"geohost/internal/db"
@@ -67,6 +68,7 @@ func main() {
 	debugMgr := runtime.NewDebugShellManager(runtimeMgr)
 	dnsPin := runtime.NewDNSPinGuard()
 	snapMgr := runtime.NewSnapshotManager(cfg.DataDir)
+	clusterReg := cluster.NewRegistry()
 	edgeProxy := edgeproxy.New(database, runtimeMgr, breakerMgr, tunnelHub, cfg.BaseDomain)
 
 	// Background Scale-to-Zero idle container reaper + DNS-drift egress reconciler + Debug Shell TTL reaper
@@ -172,6 +174,7 @@ func main() {
 	mux.HandleFunc("/api/v1/capabilities", handlers.CapabilitiesHandler(apiDeps))
 	mux.HandleFunc("/api/v1/badge/", handlers.PublicBadgeHandler(database))
 	mux.HandleFunc("/api/v1/receipt/", handlers.PublicReceiptHandler(database))
+	mux.HandleFunc("/api/v1/cluster/heartbeat", handlers.ClusterHeartbeatHandler(clusterReg))
 	mux.HandleFunc("/api/v1/deploy/archive", handlers.UploadHandler(handlers.UploadDeps{
 		DB:                database,
 		DataDir:           cfg.DataDir,
@@ -207,6 +210,7 @@ func main() {
 	mux.HandleFunc("/admin/projects", handlers.RequireAdmin(database, handlers.ListProjectsHandler(adminDeps)))
 	mux.HandleFunc("/admin/audit-logs", handlers.RequireAdmin(database, handlers.ListAuditLogsHandler(adminDeps)))
 	mux.HandleFunc("/admin/system-health", handlers.RequireAdmin(database, handlers.SystemHealthHandler(adminDeps)))
+	mux.HandleFunc("/admin/cluster", handlers.RequireAdmin(database, handlers.AdminClusterHandler(clusterReg, runtimeMgr, cfg.DataDir)))
 	mux.HandleFunc("/admin/docker-prune", handlers.RequireAdmin(database, handlers.DockerPruneHandler(adminDeps)))
 	mux.HandleFunc("/admin/dynamic-inspect", handlers.RequireAdmin(database, handlers.DynamicInspectHandler(adminDeps)))
 	mux.HandleFunc("/admin/files", handlers.RequireAdmin(database, handlers.ListFilesHandler(adminDeps)))
