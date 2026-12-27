@@ -10,6 +10,8 @@ import {
   StackedDeployChart,
   DonutChart,
   HorizontalBreakdown,
+  DayHourHeatmap,
+  FormatDuration,
 } from '../components/AnalyticsCharts'
 
 export default function Admin() {
@@ -20,6 +22,7 @@ export default function Admin() {
   const [clusterInfo, setClusterInfo] = useState(null)
   const [platStats, setPlatStats] = useState(null)
   const [statsRange, setStatsRange] = useState('30d')
+  const [statsHumansOnly, setStatsHumansOnly] = useState(true)
   const [dynInspect, setDynInspect] = useState(null)
   const [dynLoading, setDynLoading] = useState(false)
   const [selectedProject, setSelectedProject] = useState(null)
@@ -37,16 +40,16 @@ export default function Admin() {
     } else if (tab === 'health') {
       loadSystemHealth()
     } else if (tab === 'analytics') {
-      loadPlatformAnalytics(statsRange)
+      loadPlatformAnalytics(statsRange, statsHumansOnly)
     } else {
       loadProjects(tab)
     }
-  }, [tab, statsRange])
+  }, [tab, statsRange, statsHumansOnly])
 
-  const loadPlatformAnalytics = (rangeVal = statsRange) => {
+  const loadPlatformAnalytics = (rangeVal = statsRange, humansVal = statsHumansOnly) => {
     setLoading(true)
     setError('')
-    fetch(`/admin/analytics?range=${rangeVal}`, { credentials: 'include' })
+    fetch(`/admin/analytics?range=${rangeVal}&humans_only=${humansVal ? '1' : '0'}`, { credentials: 'include' })
       .then(res => {
         if (res.status === 401 || res.status === 403) {
           navigate('/admin/login?expired=1')
@@ -361,6 +364,22 @@ export default function Admin() {
               GEOHOST PLATFORM-WIDE ANALYTICS ({statsRange.toUpperCase()})
             </span>
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                onClick={() => setStatsHumansOnly(v => !v)}
+                style={{
+                  background: statsHumansOnly ? 'rgba(34,197,94,0.12)' : 'var(--bg-surface-0)',
+                  color: statsHumansOnly ? 'var(--state-live)' : 'var(--accent-primary)',
+                  border: `1px solid ${statsHumansOnly ? 'var(--state-live)' : 'var(--accent-primary)'}`,
+                  borderRadius: 'var(--radius-sm)',
+                  padding: '4px 10px',
+                  fontSize: '11px',
+                  fontFamily: 'var(--font-mono)',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {statsHumansOnly ? '● REAL HUMANS ONLY' : '● ALL TRAFFIC (INC. BOTS)'}
+              </button>
               {[{ id: '1d', label: '24H' }, { id: '7d', label: '7D' }, { id: '30d', label: '30D' }, { id: '90d', label: '90D' }].map(r => (
                 <button
                   key={r.id}
@@ -506,6 +525,32 @@ export default function Admin() {
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
+                <div className="inst-panel">
+                  <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', fontWeight: 600, marginBottom: '10px' }}>REAL HUMANS VS BOTS ({platStats.real_human_pct}% HUMAN)</div>
+                  <DonutChart items={platStats.by_traffic_class || []} />
+                </div>
+                <HorizontalBreakdown title="Top Bots & AI Crawlers" items={platStats.top_bots || []} emptyText="No bots or AI crawlers detected yet." />
+                <div className="inst-panel">
+                  <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', fontWeight: 600, marginBottom: '10px' }}>BEHAVIORAL ENGAGEMENT</div>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div>Bounce Rate: <strong>{platStats.bounce_rate_pct}%</strong></div>
+                    <div>Engaged Sessions: <strong style={{ color: 'var(--state-live)' }}>{platStats.engagement_rate_pct}%</strong></div>
+                    <div>Avg Session Dwell: <strong>{FormatDuration(platStats.avg_session_sec)}</strong></div>
+                    <div>Avg Scroll Depth: <strong style={{ color: 'var(--accent-primary)' }}>{platStats.avg_scroll_pct}%</strong> ({platStats.js_verified_count} JS-verified)</div>
+                    <div>AI Crawler Hits: <strong style={{ color: '#a78bfa' }}>{platStats.ai_crawler_hits}</strong></div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="inst-panel">
+                <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', fontWeight: 600, marginBottom: '10px' }}>GLOBAL AUDIENCE COHORT (DAY × HOUR UTC)</div>
+                <DayHourHeatmap cells={platStats.day_hour_heatmap || []} />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
+                <HorizontalBreakdown title="Acquisition Channels" items={platStats.by_channel || []} mono={false} />
+                <HorizontalBreakdown title="UTM Sources" items={platStats.top_utm_sources || []} emptyText="No UTM-tagged traffic yet." />
+                <HorizontalBreakdown title="Languages / Locales" items={platStats.by_locale || []} />
                 <HorizontalBreakdown title="Global Countries" items={platStats.by_country || []} />
                 <HorizontalBreakdown title="Global Referrers" items={platStats.by_referrer || []} />
                 <HorizontalBreakdown title="Browsers" items={platStats.by_browser || []} mono={false} />

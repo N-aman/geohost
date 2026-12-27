@@ -14,12 +14,13 @@ import (
 )
 
 type EventInput struct {
-	ProjectID int64
-	IP        string
-	Path      string
-	Referrer  string
-	Country   string
-	UserAgent string
+	ProjectID      int64
+	IP             string
+	Path           string
+	Referrer       string
+	Country        string
+	UserAgent      string
+	AcceptLanguage string
 }
 
 type Collector struct {
@@ -50,41 +51,48 @@ func NewCollector(database *db.DB, bufferSize int, secret string) *Collector {
 	return c
 }
 
-// Track processes incoming request metadata and sends it to the background batch buffer.
-// Non-blocking: drops event if buffer is overwhelmed.
+// Track classifies incoming traffic (real humans vs AI training bots vs AI search
+// vs search engines vs social previews vs scrapers), extracts UTM/channel/locale,
+// and buffers it asynchronously without blocking requests.
 func (c *Collector) Track(in EventInput) {
 	if in.ProjectID <= 0 {
 		return
 	}
 
-	// Filter out common automated scrapers and bots
-	uaLow := strings.ToLower(in.UserAgent)
-	if strings.Contains(uaLow, "bot") || strings.Contains(uaLow, "crawler") || strings.Contains(uaLow, "spider") || strings.Contains(uaLow, "uptime") {
-		return
-	}
-
-	now := time.Now()
+	now := time.Now().UTC()
 	visitorHash := c.hashVisitor(in.IP, in.UserAgent, in.ProjectID, now)
+	cls := ClassifyTraffic(in.UserAgent, in.AcceptLanguage)
+	utm := ExtractUTM(in.Path)
 	device := classifyDevice(in.UserAgent)
 	browser := classifyBrowser(in.UserAgent)
 	osName := classifyOS(in.UserAgent)
-	cleanPath := cleanPath(in.Path)
+	cleanedPath := cleanPath(in.Path)
 	cleanRef := cleanReferrer(in.Referrer)
+	channel := ClassifyChannel(cleanRef, utm.Medium)
+	locale := ExtractPrimaryLocale(in.AcceptLanguage)
 	country := in.Country
 	if country == "" {
 		country = "XX"
 	}
 
 	evt := db.PageviewEvent{
-		ProjectID:   in.ProjectID,
-		VisitorHash: visitorHash,
-		Path:        cleanPath,
-		Referrer:    cleanRef,
-		Country:     country,
-		Device:      device,
-		Browser:     browser,
-		OS:          osName,
-		CreatedAt:   now,
+		ProjectID:    in.ProjectID,
+		VisitorHash:  visitorHash,
+		Path:         cleanedPath,
+		Referrer:     cleanRef,
+		Channel:      channel,
+		UTMSource:    utm.Source,
+		UTMMedium:    utm.Medium,
+		UTMCampaign:  utm.Campaign,
+		Country:      country,
+		Locale:       locale,
+		Device:       device,
+		Browser:      browser,
+		OS:           osName,
+		TrafficClass: cls.TrafficClass,
+		BotName:      cls.BotName,
+		BotScore:     cls.BotScore,
+		CreatedAt:    now,
 	}
 
 	select {

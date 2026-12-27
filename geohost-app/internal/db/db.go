@@ -303,6 +303,39 @@ func (d *DB) migrate() error {
 	if err := d.ensureColumn("pageviews", "os", "TEXT NOT NULL DEFAULT 'Unknown'"); err != nil {
 		return err
 	}
+	v9AnalyticsCols := [][2]string{
+		{"traffic_class", "TEXT NOT NULL DEFAULT 'human'"},
+		{"bot_name", "TEXT NOT NULL DEFAULT ''"},
+		{"bot_score", "INTEGER NOT NULL DEFAULT 0"},
+		{"channel", "TEXT NOT NULL DEFAULT 'Direct'"},
+		{"utm_source", "TEXT NOT NULL DEFAULT ''"},
+		{"utm_medium", "TEXT NOT NULL DEFAULT ''"},
+		{"utm_campaign", "TEXT NOT NULL DEFAULT ''"},
+		{"locale", "TEXT NOT NULL DEFAULT 'Unknown'"},
+	}
+	for _, col := range v9AnalyticsCols {
+		if err := d.ensureColumn("pageviews", col[0], col[1]); err != nil {
+			return err
+		}
+	}
+	if _, err := d.conn.Exec(`
+		CREATE TABLE IF NOT EXISTS engagement_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+			visitor_hash TEXT NOT NULL,
+			path TEXT NOT NULL DEFAULT '/',
+			duration_sec INTEGER NOT NULL DEFAULT 0,
+			scroll_pct INTEGER NOT NULL DEFAULT 0,
+			viewport TEXT NOT NULL DEFAULT 'desktop',
+			locale TEXT NOT NULL DEFAULT 'Unknown',
+			js_verified BOOLEAN NOT NULL DEFAULT 1,
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE INDEX IF NOT EXISTS idx_engagement_proj_time ON engagement_events(project_id, created_at);
+		CREATE INDEX IF NOT EXISTS idx_pageviews_class_time ON pageviews(traffic_class, created_at);
+	`); err != nil {
+		return fmt.Errorf("creating v9 analytics schema: %w", err)
+	}
 
 	v4Tables := `
 	CREATE TABLE IF NOT EXISTS project_services (

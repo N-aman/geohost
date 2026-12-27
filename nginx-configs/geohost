@@ -21,6 +21,7 @@ server {
         proxy_set_header X-Original-URI $request_uri;
         proxy_set_header X-Referer $http_referer;
         proxy_set_header X-User-Agent $http_user_agent;
+        proxy_set_header X-Accept-Language $http_accept_language;
     }
 
     location / {

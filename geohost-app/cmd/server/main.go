@@ -174,6 +174,8 @@ func main() {
 	mux.HandleFunc("/api/v1/capabilities", handlers.CapabilitiesHandler(apiDeps))
 	mux.HandleFunc("/api/v1/badge/", handlers.PublicBadgeHandler(database))
 	mux.HandleFunc("/api/v1/receipt/", handlers.PublicReceiptHandler(database))
+	mux.HandleFunc("/beacon.js", handlers.BeaconScriptHandler())
+	mux.HandleFunc("/api/v1/beacon", handlers.BeaconIngestHandler(database, cfg.AnalyticsSecret))
 	mux.HandleFunc("/api/v1/cluster/heartbeat", handlers.ClusterHeartbeatHandler(clusterReg))
 	mux.HandleFunc("/api/v1/deploy/archive", handlers.UploadHandler(handlers.UploadDeps{
 		DB:                database,

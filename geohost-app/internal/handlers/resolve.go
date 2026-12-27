@@ -143,8 +143,9 @@ func ResolveHandler(deps ResolveDeps) http.HandlerFunc {
 				IP:        clientIP,
 				Path:      path,
 				Referrer:  r.Header.Get("X-Referer"),
-				Country:   r.Header.Get("CF-IPCountry"),
-				UserAgent: r.Header.Get("X-User-Agent"),
+				Country:        r.Header.Get("CF-IPCountry"),
+				UserAgent:      r.Header.Get("X-User-Agent"),
+				AcceptLanguage: r.Header.Get("X-Accept-Language"),
 			})
 		}
 

@@ -186,6 +186,58 @@ export function DonutChart({ items = [], size = 128 }) {
   )
 }
 
+export function DayHourHeatmap({ cells = [] }) {
+  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  const grid = Array.from({ length: 7 }, () => Array(24).fill(0))
+  let max = 0
+  for (const c of cells) {
+    if (c.dow >= 0 && c.dow < 7 && c.hour >= 0 && c.hour < 24) {
+      grid[c.dow][c.hour] = c.count || 0
+      if (c.count > max) max = c.count
+    }
+  }
+  const colorFor = (val) => {
+    if (!val || max === 0) return '#1c1e1c'
+    const ratio = val / max
+    if (ratio > 0.75) return '#f59e0b'
+    if (ratio > 0.45) return 'rgba(245, 158, 11, 0.65)'
+    if (ratio > 0.2) return 'rgba(245, 158, 11, 0.38)'
+    return 'rgba(245, 158, 11, 0.18)'
+  }
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '36px repeat(24, minmax(14px, 1fr))', gap: '3px', alignItems: 'center', minWidth: '460px' }}>
+        <div />
+        {Array.from({ length: 24 }, (_, h) => (
+          <div key={h} style={{ textAlign: 'center', fontFamily: 'var(--font-mono)', fontSize: '8.5px', color: 'var(--text-tertiary)' }}>
+            {h % 3 === 0 ? String(h).padStart(2, '0') : ''}
+          </div>
+        ))}
+        {days.map((label, dow) => (
+          <React.Fragment key={label}>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', color: 'var(--text-secondary)' }}>{label}</div>
+            {grid[dow].map((val, hr) => (
+              <div
+                key={`${dow}-${hr}`}
+                title={`${label} ${String(hr).padStart(2, '0')}:00 UTC — ${val} human hits`}
+                style={{ height: '14px', borderRadius: '2px', background: colorFor(val) }}
+              />
+            ))}
+          </React.Fragment>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function FormatDuration(sec) {
+  const s = Math.max(0, Math.round(sec || 0))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return `${m}m ${r}s`
+}
+
 export function HorizontalBreakdown({ title, items = [], mono = true, emptyText = 'No events recorded yet.' }) {
   const total = items.reduce((s, i) => s + (i.count || 0), 0) || 1
   const max = Math.max(1, ...items.map(i => i.count || 0))

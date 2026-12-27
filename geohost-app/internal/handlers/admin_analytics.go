@@ -26,7 +26,8 @@ func AdminAnalyticsHandler(database *db.DB) http.HandlerFunc {
 		case "90d":
 			days = 90
 		}
-		res, err := database.GetPlatformAnalytics(days)
+		humansOnly := r.URL.Query().Get("humans_only") == "1" || r.URL.Query().Get("humans_only") == "true"
+		res, err := database.GetPlatformAnalytics(days, humansOnly)
 		if err != nil {
 			log.Printf("admin analytics error: %v", err)
 			WriteJSONError(w, http.StatusInternalServerError, "failed computing platform analytics")

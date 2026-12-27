@@ -132,7 +132,8 @@ func AnalyticsHandler(database *db.DB) http.HandlerFunc {
 			days = 90
 		}
 
-		summary, err := database.GetAnalyticsSummary(projectID, days)
+		humansOnly := r.URL.Query().Get("humans_only") == "1" || r.URL.Query().Get("humans_only") == "true"
+		summary, err := database.GetAnalyticsSummary(projectID, days, humansOnly)
 		if err != nil {
 			log.Printf("analytics: failed querying summary for %d: %v", projectID, err)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
