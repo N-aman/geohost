@@ -9,6 +9,7 @@ const (
 	defaultCrashLoopMaxFailures = 5
 	defaultCrashLoopWindow      = 10 * time.Minute
 	defaultCrashLoopMaxBackoff  = 5 * time.Minute
+	defaultCrashLoopOpenTTL     = 30 * time.Minute
 )
 
 // CrashLoopStatus summarizes the crash-loop circuit state for one project.
@@ -40,6 +41,7 @@ type CrashLoopGuard struct {
 	maxFailures int
 	window      time.Duration
 	maxBackoff  time.Duration
+	openTTL     time.Duration
 	nowFn       func() time.Time
 }
 
@@ -49,6 +51,7 @@ func NewCrashLoopGuard() *CrashLoopGuard {
 		maxFailures: defaultCrashLoopMaxFailures,
 		window:      defaultCrashLoopWindow,
 		maxBackoff:  defaultCrashLoopMaxBackoff,
+		openTTL:     defaultCrashLoopOpenTTL,
 		nowFn:       time.Now,
 	}
 }
@@ -66,7 +69,7 @@ func (g *CrashLoopGuard) ShouldAllowRestart(projectID int64) (bool, time.Duratio
 	if !ok {
 		return true, 0, CrashLoopStatus{ProjectID: projectID, State: "closed"}
 	}
-	if !e.open && now.Sub(e.firstFailure) > g.window {
+	if (!e.open && now.Sub(e.firstFailure) > g.window) || (e.open && g.openTTL > 0 && now.Sub(e.lastFailure) > g.openTTL) {
 		delete(g.entries, projectID)
 		return true, 0, CrashLoopStatus{ProjectID: projectID, State: "closed"}
 	}
@@ -164,15 +167,21 @@ func (g *CrashLoopGuard) RecordSuccess(projectID int64) {
 	g.mu.Unlock()
 }
 
-// Snapshot returns current non-closed crash-loop entries for observability.
+// Snapshot returns current non-closed crash-loop entries for observability,
+// pruning expired open circuits so idle projects do not alert indefinitely.
 func (g *CrashLoopGuard) Snapshot() []CrashLoopStatus {
 	if g == nil {
 		return nil
 	}
+	now := g.nowFn()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	out := make([]CrashLoopStatus, 0, len(g.entries))
 	for id, e := range g.entries {
+		if (!e.open && now.Sub(e.firstFailure) > g.window) || (e.open && g.openTTL > 0 && now.Sub(e.lastFailure) > g.openTTL) {
+			delete(g.entries, id)
+			continue
+		}
 		state := "backoff"
 		if e.open {
 			state = "open"

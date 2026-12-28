@@ -537,12 +537,29 @@ func (m *Manager) StopAndRemove(ctx context.Context, containerID string) error {
 	return exec.CommandContext(cctx, "docker", "rm", "-f", containerID).Run()
 }
 
+// IsContainerNotFound reports whether a Docker error indicates the container no longer exists.
+func IsContainerNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "no such container") || strings.Contains(s, "no such object")
+}
+
 // StartContainer starts a stopped container.
 func (m *Manager) StartContainer(ctx context.Context, containerID string) error {
 	if !m.caps.DockerAvailable || strings.TrimSpace(containerID) == "" {
 		return fmt.Errorf("container not available")
 	}
-	return exec.CommandContext(ctx, "docker", "start", containerID).Run()
+	out, err := exec.CommandContext(ctx, "docker", "start", containerID).CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("docker start %s: %s: %w", containerID, msg, err)
+		}
+		return err
+	}
+	return nil
 }
 
 // StopContainer stops a running container without removing it.

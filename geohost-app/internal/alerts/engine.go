@@ -35,6 +35,7 @@ const (
 // SignalSnapshot captures current host & platform health signals for one evaluation tick.
 type SignalSnapshot struct {
 	CrashLoopOpenProjects int
+	CrashLoopDetail       string // optional context, e.g. "bloomberg-terminal (#1): No such container"
 	PSIMemSomeAvg10       float64
 	PSIMemFullAvg10       float64
 	DiskFreePct           float64 // 0..100; negative means unavailable
@@ -74,6 +75,7 @@ type Engine struct {
 
 	mu              sync.Mutex
 	lastFired       map[string]time.Time
+	repeatCount     map[string]int
 	active          []Alert
 	history         []Alert
 	lastEvaluatedAt time.Time
@@ -87,6 +89,7 @@ func NewEngine(webhookURL, webhookSecret string) *Engine {
 		client:        &http.Client{Timeout: 8 * time.Second},
 		nowFn:         time.Now,
 		lastFired:     make(map[string]time.Time),
+		repeatCount:   make(map[string]int),
 		active:        []Alert{},
 		history:       []Alert{},
 	}
@@ -98,11 +101,15 @@ func EvaluateSignals(s SignalSnapshot) []Alert {
 	var fired []Alert
 
 	if s.CrashLoopOpenProjects > 0 {
+		detail := fmt.Sprintf("%d project(s) blocked by crash-loop backoff after repeated startup failures", s.CrashLoopOpenProjects)
+		if d := strings.TrimSpace(s.CrashLoopDetail); d != "" {
+			detail += " — " + d
+		}
 		fired = append(fired, Alert{
 			Key:      "crash_loop_open",
 			Severity: SeverityCritical,
 			Title:    "Container crash-loop circuit open",
-			Detail:   fmt.Sprintf("%d project(s) blocked by crash-loop backoff after repeated startup failures", s.CrashLoopOpenProjects),
+			Detail:   detail,
 			FiredAt:  now,
 		})
 	}
@@ -176,18 +183,65 @@ func EvaluateSignals(s SignalSnapshot) []Alert {
 	return fired
 }
 
-// Tick evaluates s, updates active alert state, and fires webhooks respecting cooldown.
+// repeatCooldown escalates repeat notifications for persistently firing alerts
+// (base -> 4x base -> 16x base, capped at 4h) so Discord isn't spammed every 15m.
+func repeatCooldown(base time.Duration, count int) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	if count <= 1 {
+		return base
+	}
+	mult := time.Duration(4)
+	if count >= 3 {
+		mult = 16
+	}
+	d := base * mult
+	if maxCap := 4 * time.Hour; d > maxCap && base < maxCap {
+		return maxCap
+	}
+	return d
+}
+
+// Tick evaluates s, updates active alert state, backs off repeated notifications
+// for unchanged incidents, and emits a RESOLVED notice when a fired alert clears.
 func (e *Engine) Tick(ctx context.Context, s SignalSnapshot) []Alert {
 	now := e.nowFn().UTC()
 	active := EvaluateSignals(s)
+	activeKeys := make(map[string]Alert, len(active))
+	for _, a := range active {
+		activeKeys[a.Key] = a
+	}
 
 	var toDispatch []Alert
 	e.mu.Lock()
 	e.lastEvaluatedAt = now
+	prevActive := e.active
 	e.active = active
+	if e.repeatCount == nil {
+		e.repeatCount = make(map[string]int)
+	}
+	for _, prev := range prevActive {
+		if _, still := activeKeys[prev.Key]; !still {
+			if _, wasFired := e.lastFired[prev.Key]; wasFired {
+				delete(e.lastFired, prev.Key)
+				delete(e.repeatCount, prev.Key)
+				toDispatch = append(toDispatch, Alert{
+					Key:      prev.Key,
+					Severity: Severity("resolved"),
+					Title:    prev.Title + " (cleared)",
+					Detail:   "Condition is no longer active.",
+					FiredAt:  now,
+				})
+			}
+		}
+	}
 	for _, a := range active {
-		if last, ok := e.lastFired[a.Key]; !ok || now.Sub(last) >= e.cooldown {
+		last, ok := e.lastFired[a.Key]
+		wait := repeatCooldown(e.cooldown, e.repeatCount[a.Key])
+		if !ok || now.Sub(last) >= wait {
 			e.lastFired[a.Key] = now
+			e.repeatCount[a.Key]++
 			toDispatch = append(toDispatch, a)
 		}
 	}

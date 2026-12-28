@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -107,14 +109,28 @@ func main() {
 		psi := runtime.ReadHostPressure(cfg.DataDir, 0)
 		agg := edgeProxy.Metrics.AggregateAll()
 		openCrash := 0
+		var crashDetails []string
 		for _, st := range edgeProxy.CrashLoop.Snapshot() {
 			if st.State == "open" {
 				openCrash++
+				label := fmt.Sprintf("#%d", st.ProjectID)
+				if pd, err := database.GetProjectByID(st.ProjectID); err == nil && pd != nil && pd.Subdomain != "" {
+					label = fmt.Sprintf("%s (#%d)", pd.Subdomain, st.ProjectID)
+				}
+				if st.LastError != "" {
+					errMsg := st.LastError
+					if len(errMsg) > 120 {
+						errMsg = errMsg[:120]
+					}
+					label += ": " + errMsg
+				}
+				crashDetails = append(crashDetails, label)
 			}
 		}
 		ageHrs, hasBackupDir := alerts.LatestBackupAgeHours(backupDir)
 		return alerts.SignalSnapshot{
 			CrashLoopOpenProjects: openCrash,
+			CrashLoopDetail:       strings.Join(crashDetails, "; "),
 			PSIMemSomeAvg10:       psi.MemSomeAvg10,
 			PSIMemFullAvg10:       psi.MemFullAvg10,
 			DiskFreePct:           readDiskFreePct(cfg.DataDir),

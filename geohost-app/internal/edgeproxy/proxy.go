@@ -282,15 +282,24 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "container temporarily backed off after repeated wake failures", http.StatusServiceUnavailable)
 			return
 		}
-		if err := p.wakeContainer(r.Context(), project); err != nil {
+		isLeader, err := p.wakeContainer(r.Context(), project)
+		if err != nil {
 			log.Printf("edgeproxy: cold-start wake failed for project %d: %v", projectID, err)
-			if tripped, st := p.CrashLoop.RecordFailure(projectID, err); tripped {
-				p.DB.RecordAuditLog(&projectID, "runtime.crash_loop_open", nil, fmt.Sprintf("failures=%d err=%s", st.Failures, st.LastError))
+			if isLeader {
+				if runtime.IsContainerNotFound(err) {
+					_ = p.DB.SetProjectRuntime(projectID, "", project.RuntimePort, "missing")
+					p.DB.RecordAuditLog(&projectID, "runtime.container_missing", nil, err.Error())
+				}
+				if tripped, st := p.CrashLoop.RecordFailure(projectID, err); tripped {
+					p.DB.RecordAuditLog(&projectID, "runtime.crash_loop_open", nil, fmt.Sprintf("failures=%d err=%s", st.Failures, st.LastError))
+				}
 			}
 			http.Error(w, "failed waking idle container", http.StatusBadGateway)
 			return
 		}
-		p.CrashLoop.RecordSuccess(projectID)
+		if isLeader {
+			p.CrashLoop.RecordSuccess(projectID)
+		}
 		w.Header().Set("X-GeoHost-Cold-Start", project.RuntimeStatus+"->woke")
 	}
 
@@ -524,7 +533,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			log.Printf("edgeproxy: transient dial error for project %d port %d (%v); waiting for upstream readiness...", projectID, targetPort, lastProxyErr)
 			if project.RuntimeContainerID != "" && p.Runtime != nil && track == "stable" {
-				_ = p.Runtime.StartContainer(r.Context(), project.RuntimeContainerID)
+				if startErr := p.Runtime.StartContainer(r.Context(), project.RuntimeContainerID); startErr != nil {
+					log.Printf("edgeproxy: retry start failed for project %d: %v", projectID, startErr)
+					if runtime.IsContainerNotFound(startErr) {
+						_ = p.DB.SetProjectRuntime(projectID, "", project.RuntimePort, "missing")
+						p.DB.RecordAuditLog(&projectID, "runtime.container_missing", nil, startErr.Error())
+					}
+					lastProxyErr = startErr
+				}
 			}
 			if waitPortReady(r.Context(), targetPort, 15*time.Second) {
 				p.CrashLoop.RecordSuccess(projectID)
@@ -613,15 +629,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *Proxy) wakeContainer(ctx context.Context, project *db.ProjectDetail) error {
+func (p *Proxy) wakeContainer(ctx context.Context, project *db.ProjectDetail) (bool, error) {
 	p.wakeMu.Lock()
 	if wc, ok := p.waking[project.ID]; ok {
 		p.wakeMu.Unlock()
 		select {
 		case <-wc.done:
-			return wc.err
+			return false, wc.err
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 	}
 	wc := &wakeCall{done: make(chan struct{})}
@@ -641,23 +657,23 @@ func (p *Proxy) wakeContainer(ctx context.Context, project *db.ProjectDetail) er
 		log.Printf("edgeproxy: unpausing cgroup-frozen container %s for project %s (#%d)...", project.RuntimeContainerID, project.Subdomain, project.ID)
 		if err := p.Runtime.UnpauseContainer(wctx, project.RuntimeContainerID); err != nil {
 			wc.err = err
-			return err
+			return true, err
 		}
 	} else {
 		log.Printf("edgeproxy: waking sleeping container %s for project %s (#%d)...", project.RuntimeContainerID, project.Subdomain, project.ID)
 		if err := p.Runtime.StartContainer(wctx, project.RuntimeContainerID); err != nil {
 			wc.err = err
-			return err
+			return true, err
 		}
 		if err := runtime.WaitHealthy(wctx, project.RuntimePort, 25*time.Second); err != nil {
 			wc.err = err
-			return err
+			return true, err
 		}
 	}
 	_ = p.DB.SetProjectRuntime(project.ID, project.RuntimeContainerID, project.RuntimePort, "running")
 	p.DB.TouchProjectRequest(project.ID)
 	p.DB.RecordAuditLog(&project.ID, "runtime.cold_start_wake", nil, project.RuntimeStatus+"->running "+project.RuntimeContainerID)
-	return nil
+	return true, nil
 }
 
 func (p *Proxy) resolveHost(host string) (*db.ResolvedRoute, error) {

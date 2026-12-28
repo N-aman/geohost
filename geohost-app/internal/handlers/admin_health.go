@@ -247,7 +247,8 @@ func DockerPruneHandler(deps AdminDeps) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
 
-		outC, _ := exec.CommandContext(ctx, "docker", "container", "prune", "-f", "--filter", "until=1h").CombinedOutput()
+		// Never prune managed GeoHost containers (autosleep leaves idle app containers in Exited state).
+		outC, _ := exec.CommandContext(ctx, "docker", "container", "prune", "-f", "--filter", "until=1h", "--filter", "label!=geohost.project_id").CombinedOutput()
 		outI, _ := exec.CommandContext(ctx, "docker", "image", "prune", "-f").CombinedOutput()
 		outB, _ := exec.CommandContext(ctx, "docker", "builder", "prune", "-f", "--filter", "until=48h").CombinedOutput()
 
