@@ -13,7 +13,7 @@ var patternRules = []struct {
 	rx   *regexp.Regexp
 	repl string
 }{
-	{regexp.MustCompile(`gh_live_[a-fA-F0-9]{16,}`), "[REDACTED:GEOHOST_TOKEN]"},
+	{regexp.MustCompile(`gh_live_[A-Za-z0-9_]{16,}`), "[REDACTED:GEOHOST_TOKEN]"},
 	{regexp.MustCompile(`gh[pousr]_[A-Za-z0-9_]{20,}`), "[REDACTED:GITHUB_TOKEN]"},
 	{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), "[REDACTED:AWS_KEY]"},
 	{regexp.MustCompile(`sk-[A-Za-z0-9_\-]{20,}`), "[REDACTED:API_KEY]"},

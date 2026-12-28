@@ -16,7 +16,7 @@ type VibeFinding struct {
 }
 
 var (
-	rePublicSecretKey = regexp.MustCompile(`(?i)\b(NEXT_PUBLIC_|VITE_|REACT_APP_)[A-Z0-9_]*(SECRET|PRIVATE|SERVICE_ROLE|DATABASE_URL|API_SECRET|STRIPE_SECRET)\b`)
+	rePublicSecretKey = regexp.MustCompile(`(?i)\b(NEXT_PUBLIC_|VITE_|REACT_APP_)[A-Z0-9_]*(SECRET|PRIVATE|SERVICE_ROLE|DATABASE_URL|API_SECRET|STRIPE_SECRET)[A-Z0-9_]*\b`)
 	reOpenCORS        = regexp.MustCompile(`(?i)(Access-Control-Allow-Origin['":\s]+\*|origin\s*:\s*['"]\*['"]|cors\(\s*\))`)
 	reSQLConcat       = regexp.MustCompile(`(?i)(SELECT|DELETE|UPDATE|INSERT)\s+.*(\$\{|\+\s*req\.|\+\s*params\.)`)
 	reDangerInnerHTML = regexp.MustCompile(`dangerouslySetInnerHTML`)
