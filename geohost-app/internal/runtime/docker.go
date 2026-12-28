@@ -521,10 +521,18 @@ func WaitHealthy(ctx context.Context, port int, timeout time.Duration) error {
 				_ = resp.Body.Close()
 				return nil
 			}
-			// TCP accepting connections is already alive enough for WS/API apps
+			// Docker's userspace proxy accepts TCP immediately before the app inside
+			// gVisor (runsc) is actually listening, responding with EOF or reset.
+			// Keep polling on transient EOF/reset instead of declaring healthy too early.
+			errStr := strings.ToLower(httpErr.Error())
+			if strings.Contains(errStr, "eof") || strings.Contains(errStr, "connection reset") || strings.Contains(errStr, "connection refused") {
+				time.Sleep(250 * time.Millisecond)
+				continue
+			}
+			// Non-reset error (e.g. non-HTTP TCP protocol) counts as alive once TCP responds.
 			return nil
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(250 * time.Millisecond)
 	}
 	return fmt.Errorf("container on port %d did not become healthy within %s", port, timeout)
 }

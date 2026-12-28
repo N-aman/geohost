@@ -130,7 +130,7 @@ func main() {
 	)
 	alertEngine.Start(reaperCtx, func() alerts.SignalSnapshot {
 		psi := runtime.ReadHostPressure(cfg.DataDir, 0)
-		agg := edgeProxy.Metrics.AggregateAll()
+		agg := edgeProxy.Metrics.AggregateRecent(5 * time.Minute)
 		openCrash := 0
 		var crashDetails []string
 		for _, st := range edgeProxy.CrashLoop.Snapshot() {

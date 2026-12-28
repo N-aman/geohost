@@ -172,6 +172,39 @@ func (mr *MetricsRing) Snapshot(projectID int64) ProjectMetrics {
 	return out
 }
 
+// AggregateRecent summarizes telemetry samples recorded within the last window
+// (used by alerting so old recovered 5xx bursts do not fire indefinitely).
+func (mr *MetricsRing) AggregateRecent(window time.Duration) ProjectMetrics {
+	out := ProjectMetrics{TopPaths: []PathMetric{}}
+	if mr == nil {
+		return out
+	}
+	cutoff := time.Now().Add(-window)
+	mr.mu.RLock()
+	defer mr.mu.RUnlock()
+	for _, list := range mr.buckets {
+		for _, s := range list {
+			if window > 0 && s.ts.Before(cutoff) {
+				continue
+			}
+			out.TotalRequests++
+			out.BytesOut += s.bytes
+			switch {
+			case s.status >= 500:
+				out.Status5xx++
+			case s.status >= 400:
+				out.Status4xx++
+			case s.status >= 300:
+				out.Status3xx++
+			default:
+				out.Status2xx++
+			}
+		}
+	}
+	out.SampleWindow = out.TotalRequests
+	return out
+}
+
 func (mr *MetricsRing) AggregateAll() ProjectMetrics {
 	out := ProjectMetrics{TopPaths: []PathMetric{}}
 	if mr == nil {
