@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"geohost/internal/cmdutil"
 )
 
 // ApplyEgressPolicy enforces per-container outbound network restrictions via
@@ -95,7 +97,8 @@ func (m *Manager) ApplyEgressPolicy(ctx context.Context, containerID, mode strin
 	// and silently failed open!).
 	insertRule := func(args ...string) error {
 		cmdArgs := append([]string{"-n", "iptables", "-I", "DOCKER-USER", "1"}, args...)
-		return exec.CommandContext(ctx, "sudo", cmdArgs...).Run()
+		_, err := cmdutil.RunCaptured(ctx, "sudo", cmdArgs...)
+		return err
 	}
 	// Evaluated last: deterministic DROP
 	if err := insertRule("-s", containerIP, "-m", "comment", "--comment", comment, "-j", "DROP"); err != nil {

@@ -10,14 +10,17 @@ import (
 )
 
 func TestRunCapturedSuccessAndFailure(t *testing.T) {
+	var err error
 	if runtime.GOOS == "windows" {
-		out, err := RunCaptured(context.Background(), "cmd", "/c", "echo hello-cmdutil")
+		var out []byte
+		out, err = RunCaptured(context.Background(), "cmd", "/c", "echo hello-cmdutil")
 		if err != nil || !strings.Contains(string(out), "hello-cmdutil") {
 			t.Fatalf("expected success, got out=%q err=%v", string(out), err)
 		}
 		_, err = RunCaptured(context.Background(), "cmd", "/c", "echo No such container 1>&2 && exit 1")
 	} else {
-		out, err := RunCaptured(context.Background(), "sh", "-c", "echo hello-cmdutil")
+		var out []byte
+		out, err = RunCaptured(context.Background(), "sh", "-c", "echo hello-cmdutil")
 		if err != nil || !strings.Contains(string(out), "hello-cmdutil") {
 			t.Fatalf("expected success, got out=%q err=%v", string(out), err)
 		}

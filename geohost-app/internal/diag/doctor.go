@@ -179,7 +179,7 @@ func RunDoctor(ctx context.Context, database *db.DB, backupAgeHours float64, dis
 func BuildIncidentBundle(rep Report, extraLogs map[string]string) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	r := redact.New()
+	r := redact.New(nil)
 
 	w, err := zw.Create("doctor-report.json")
 	if err != nil {

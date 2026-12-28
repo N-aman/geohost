@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"geohost/internal/cmdutil"
 )
 
 type Config struct {
@@ -534,7 +536,8 @@ func (m *Manager) StopAndRemove(ctx context.Context, containerID string) error {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	return exec.CommandContext(cctx, "docker", "rm", "-f", containerID).Run()
+	_, err := cmdutil.RunCaptured(cctx, "docker", "rm", "-f", containerID)
+	return err
 }
 
 // IsContainerNotFound reports whether a Docker error indicates the container no longer exists.
@@ -551,15 +554,8 @@ func (m *Manager) StartContainer(ctx context.Context, containerID string) error 
 	if !m.caps.DockerAvailable || strings.TrimSpace(containerID) == "" {
 		return fmt.Errorf("container not available")
 	}
-	out, err := exec.CommandContext(ctx, "docker", "start", containerID).CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg != "" {
-			return fmt.Errorf("docker start %s: %s: %w", containerID, msg, err)
-		}
-		return err
-	}
-	return nil
+	_, err := cmdutil.RunCaptured(ctx, "docker", "start", containerID)
+	return err
 }
 
 // StopContainer stops a running container without removing it.
@@ -567,7 +563,8 @@ func (m *Manager) StopContainer(ctx context.Context, containerID string) error {
 	if !m.caps.DockerAvailable || strings.TrimSpace(containerID) == "" {
 		return nil
 	}
-	return exec.CommandContext(ctx, "docker", "stop", "-t", "5", containerID).Run()
+	_, err := cmdutil.RunCaptured(ctx, "docker", "stop", "-t", "5", containerID)
+	return err
 }
 
 // PauseContainer freezes container CPU execution via Linux cgroups while keeping RAM intact (<1ms wake).
@@ -575,7 +572,8 @@ func (m *Manager) PauseContainer(ctx context.Context, containerID string) error 
 	if !m.caps.DockerAvailable || strings.TrimSpace(containerID) == "" {
 		return fmt.Errorf("container not available")
 	}
-	return exec.CommandContext(ctx, "docker", "pause", containerID).Run()
+	_, err := cmdutil.RunCaptured(ctx, "docker", "pause", containerID)
+	return err
 }
 
 // UnpauseContainer resumes a frozen container instantaneously.
@@ -583,7 +581,8 @@ func (m *Manager) UnpauseContainer(ctx context.Context, containerID string) erro
 	if !m.caps.DockerAvailable || strings.TrimSpace(containerID) == "" {
 		return fmt.Errorf("container not available")
 	}
-	return exec.CommandContext(ctx, "docker", "unpause", containerID).Run()
+	_, err := cmdutil.RunCaptured(ctx, "docker", "unpause", containerID)
+	return err
 }
 
 // RestartContainer restarts a dynamic app container.
@@ -591,7 +590,8 @@ func (m *Manager) RestartContainer(ctx context.Context, containerID string) erro
 	if !m.caps.DockerAvailable || strings.TrimSpace(containerID) == "" {
 		return fmt.Errorf("container not available")
 	}
-	return exec.CommandContext(ctx, "docker", "restart", "-t", "5", containerID).Run()
+	_, err := cmdutil.RunCaptured(ctx, "docker", "restart", "-t", "5", containerID)
+	return err
 }
 
 // ContainerLogs returns the last N lines of stdout/stderr from a running container.
