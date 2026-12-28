@@ -6,7 +6,7 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/dop251/goja v0.0.0-20260906210903-70ad66ec7ce4
 	github.com/gorilla/websocket v1.5.3
-	github.com/mattn/go-sqlite3 v1.14.50
+	github.com/mattn/go-sqlite3 v1.14.55
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.64.0
 	golang.org/x/term v0.48.0
