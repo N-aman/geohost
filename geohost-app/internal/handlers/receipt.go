@@ -49,7 +49,7 @@ func PublicReceiptHandler(database *db.DB) http.HandlerFunc {
 			var stmt deploy.InTotoStatement
 			if json.Unmarshal([]byte(rawProv), &stmt) == nil {
 				slsaVerified := false
-				if pubBytes, err := base64.StdEncoding.DecodeString(receipt.SignerPublicKey); err == nil && len(pubBytes) == ed25519.PublicKeySize {
+				if pubBytes, err := base64.StdEncoding.DecodeString(receipt.PublicKeyB64); err == nil && len(pubBytes) == ed25519.PublicKeySize {
 					slsaVerified = deploy.VerifySLSAProvenance(stmt, ed25519.PublicKey(pubBytes))
 				}
 				resp["slsa_provenance"] = stmt

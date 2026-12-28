@@ -248,6 +248,8 @@ func (d *DB) ExportUserData(userID int64) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var ghUser string
+	_ = d.conn.QueryRow(`SELECT COALESCE(github_username,'') FROM users WHERE id = ?`, userID).Scan(&ghUser)
 	projects, _ := d.ListProjectDetailsByOwner(userID)
 	tokens, _ := d.ListAPITokens(userID)
 	sessions, _ := d.ListUserSessions(userID, "")
@@ -258,7 +260,7 @@ func (d *DB) ExportUserData(userID int64) (map[string]any, error) {
 			"email":           u.Email,
 			"display_name":    u.DisplayName,
 			"is_admin":        u.IsAdmin,
-			"github_username": u.GitHubUsername,
+			"github_username": ghUser,
 			"created_at":      u.CreatedAt,
 		},
 		"projects": projects,
@@ -286,6 +288,10 @@ func (d *DB) DeleteUserAccount(userID int64) error {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE audit_log SET actor_id = NULL WHERE actor_id = ?`, userID); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE audit_log SET project_id = NULL WHERE project_id IN (SELECT id FROM projects WHERE owner_id = ?)`, userID); err != nil {
 		_ = tx.Rollback()
 		return err
 	}

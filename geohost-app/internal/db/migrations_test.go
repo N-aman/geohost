@@ -13,8 +13,8 @@ func TestApplyMigrationsIdempotent(t *testing.T) {
 	defer d.Close()
 
 	migs := []Migration{
-		{Version: 1, Name: "create_ops_events", UpSQL: `CREATE TABLE ops_events (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, detail TEXT NOT NULL)`},
-		{Version: 2, Name: "idx_ops_events_kind", UpSQL: `CREATE INDEX idx_ops_events_kind ON ops_events(kind)`},
+		{Version: 101, Name: "create_test_ops_events", UpSQL: `CREATE TABLE test_ops_events (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, detail TEXT NOT NULL)`},
+		{Version: 102, Name: "idx_test_ops_events_kind", UpSQL: `CREATE INDEX idx_test_ops_events_kind ON test_ops_events(kind)`},
 	}
 	n, err := d.ApplyMigrations(migs)
 	if err != nil || n != 2 {
@@ -26,7 +26,7 @@ func TestApplyMigrationsIdempotent(t *testing.T) {
 		t.Fatalf("expected 0 on rerun, got n=%d err=%v", n, err)
 	}
 	// Failing migration rolls back cleanly
-	if _, err := d.ApplyMigrations([]Migration{{Version: 3, Name: "bad", UpSQL: `INVALID SQL`}}); err == nil {
+	if _, err := d.ApplyMigrations([]Migration{{Version: 103, Name: "bad", UpSQL: `INVALID SQL`}}); err == nil {
 		t.Fatal("expected error for invalid SQL migration")
 	}
 }

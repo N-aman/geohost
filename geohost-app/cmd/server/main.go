@@ -95,13 +95,7 @@ func main() {
 	deployer.StartDebugSnapshotReaper(reaperCtx)
 	debugMgr.StartReaper(reaperCtx)
 	database.StartRetentionScheduler(reaperCtx, db.DefaultRetentionPolicy())
-	diag.StartDriftReconciler(reaperCtx, database, 15*time.Minute, func(rep diag.ReconcileReport) {
-		if len(rep.MissingContainers) > 0 || len(rep.OrphanProjects) > 0 {
-			_ = database.RecordOpsEvent("drift_reconciler", nil, "warning",
-				fmt.Sprintf("drift detected: %d missing container(s), %d orphan(s)", len(rep.MissingContainers), len(rep.OrphanProjects)),
-				fmt.Sprintf("checked=%d missing=%v orphans=%v", rep.CheckedProjects, rep.MissingContainers, rep.OrphanProjects))
-		}
-	})
+	diag.StartDriftReconciler(reaperCtx, database, 15*time.Minute, nil)
 	if cfg.EnableDocker {
 		runtime.StartFlightRecorder(reaperCtx, func(ev runtime.DockerEvent) {
 			if ev.Action == "oom" || ev.Action == "die" {

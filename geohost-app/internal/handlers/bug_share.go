@@ -41,7 +41,7 @@ func CreateBugShareHandler(deps APIv1Deps, uid int64, p *db.ProjectDetail) http.
 		})
 		// Scrub any accidental secrets before encrypting & storing.
 		scrubber := redact.New(nil)
-		clean := scrubber.Scrub(string(rawPayload))
+		clean := scrubber.Apply(string(rawPayload))
 		enc, err := deps.Box.Encrypt(clean)
 		if err != nil {
 			WriteJSONError(w, http.StatusInternalServerError, "could not encrypt share payload")

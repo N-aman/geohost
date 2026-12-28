@@ -22,8 +22,8 @@ func sessionCookieValue(r *http.Request) string {
 // AccountTOTPStatusHandler handles GET /api/v1/account/2fa
 func AccountTOTPStatusHandler(database *db.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		uid, ok := GetUserID(r)
-		if !ok {
+		uid := GetUserIDFromContext(r)
+		if uid <= 0 {
 			WriteJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -43,8 +43,8 @@ func AccountTOTPSetupHandler(database *db.DB, box *gecrypto.SecretBox) http.Hand
 			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		uid, ok := GetUserID(r)
-		if !ok {
+		uid := GetUserIDFromContext(r)
+		if uid <= 0 {
 			WriteJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -87,8 +87,8 @@ func AccountTOTPEnableHandler(database *db.DB, box *gecrypto.SecretBox) http.Han
 			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		uid, ok := GetUserID(r)
-		if !ok {
+		uid := GetUserIDFromContext(r)
+		if uid <= 0 {
 			WriteJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -125,8 +125,8 @@ func AccountTOTPDisableHandler(database *db.DB, box *gecrypto.SecretBox) http.Ha
 			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		uid, ok := GetUserID(r)
-		if !ok {
+		uid := GetUserIDFromContext(r)
+		if uid <= 0 {
 			WriteJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -162,8 +162,8 @@ func AccountTOTPDisableHandler(database *db.DB, box *gecrypto.SecretBox) http.Ha
 // AccountSessionsHandler handles GET/DELETE/POST on /api/v1/account/sessions
 func AccountSessionsHandler(database *db.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		uid, ok := GetUserID(r)
-		if !ok {
+		uid := GetUserIDFromContext(r)
+		if uid <= 0 {
 			WriteJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -205,8 +205,8 @@ func AccountExportHandler(database *db.DB) http.HandlerFunc {
 			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		uid, ok := GetUserID(r)
-		if !ok {
+		uid := GetUserIDFromContext(r)
+		if uid <= 0 {
 			WriteJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -227,8 +227,8 @@ func AccountDeleteHandler(database *db.DB) http.HandlerFunc {
 			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		uid, ok := GetUserID(r)
-		if !ok {
+		uid := GetUserIDFromContext(r)
+		if uid <= 0 {
 			WriteJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -329,8 +329,8 @@ func EmailVerifyRequestHandler(database *db.DB) http.HandlerFunc {
 			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		uid, ok := GetUserID(r)
-		if !ok {
+		uid := GetUserIDFromContext(r)
+		if uid <= 0 {
 			WriteJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}

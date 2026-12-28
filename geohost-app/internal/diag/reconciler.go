@@ -35,6 +35,7 @@ func StartDriftReconciler(ctx context.Context, database *db.DB, interval time.Du
 			)
 			pid := item.ProjectID
 			database.RecordAuditLog(&pid, "runtime.drift_detected", nil, item.Issue+" "+item.ContainerID)
+			_ = database.RecordOpsEvent("drift_reconciler", &pid, "warning", item.Issue, item.Subdomain+" "+item.ContainerID+" ("+item.DBStatus+")")
 		}
 	}
 	go func() {
