@@ -95,7 +95,13 @@ func main() {
 	deployer.StartDebugSnapshotReaper(reaperCtx)
 	debugMgr.StartReaper(reaperCtx)
 	database.StartRetentionScheduler(reaperCtx, db.DefaultRetentionPolicy())
-	diag.StartDriftReconciler(reaperCtx, database, 15*time.Minute, nil)
+	diag.StartDriftReconciler(reaperCtx, database, 15*time.Minute, func(rep diag.ReconcileReport) {
+		if len(rep.MissingContainers) > 0 || len(rep.OrphanProjects) > 0 {
+			_ = database.RecordOpsEvent("drift_reconciler", nil, "warning",
+				fmt.Sprintf("drift detected: %d missing container(s), %d orphan(s)", len(rep.MissingContainers), len(rep.OrphanProjects)),
+				fmt.Sprintf("checked=%d missing=%v orphans=%v", rep.CheckedProjects, rep.MissingContainers, rep.OrphanProjects))
+		}
+	})
 	if cfg.EnableDocker {
 		runtime.StartFlightRecorder(reaperCtx, func(ev runtime.DockerEvent) {
 			if ev.Action == "oom" || ev.Action == "die" {
@@ -103,12 +109,44 @@ func main() {
 					if len(cid) > 12 {
 						cid = cid[:12]
 					}
-					database.RecordAuditLog(nil, "runtime.flight_recorder_"+ev.Action, nil,
-						fmt.Sprintf("container=%s project=%s exit=%s", cid, ev.Actor.Attributes["geohost.project_id"], ev.Actor.Attributes["exitCode"]))
+					detail := fmt.Sprintf("container=%s project=%s exit=%s", cid, ev.Actor.Attributes["geohost.project_id"], ev.Actor.Attributes["exitCode"])
+					database.RecordAuditLog(nil, "runtime.flight_recorder_"+ev.Action, nil, detail)
+					sev := "warning"
+					if ev.Action == "oom" {
+						sev = "critical"
+					}
+					_ = database.RecordOpsEvent("flight_recorder", nil, sev, "container "+ev.Action, detail)
 				}
 			}
 		})
 	}
+
+	// Periodic platform status uptime sampler (every 5 minutes) for 30/90-day uptime bars.
+	go func() {
+		recordSample := func() {
+			t0 := time.Now()
+			dbOK := database.Conn().Ping() == nil
+			dockerOK := !cfg.EnableDocker || runtimeMgr.Capabilities().DockerAvailable
+			status := "operational"
+			if !dbOK {
+				status = "outage"
+			} else if !dockerOK {
+				status = "degraded"
+			}
+			_ = database.RecordStatusSample(status, dbOK, dockerOK, time.Since(t0).Milliseconds())
+		}
+		recordSample()
+		tk := time.NewTicker(5 * time.Minute)
+		defer tk.Stop()
+		for {
+			select {
+			case <-reaperCtx.Done():
+				return
+			case <-tk.C:
+				recordSample()
+			}
+		}
+	}()
 
 	backupDir := filepath.Join(filepath.Dir(cfg.DataDir), "backups")
 	if os.Getenv("GEOHOST_BACKUP_DIR") != "" {
@@ -128,6 +166,18 @@ func main() {
 		os.Getenv("GEOHOST_ALERT_WEBHOOK_URL"),
 		os.Getenv("GEOHOST_ALERT_WEBHOOK_SECRET"),
 	)
+	alertEngine.OnRecord = func(a alerts.Alert) {
+		resolved := strings.Contains(strings.ToLower(a.Title), "resolved") || strings.Contains(strings.ToLower(a.Detail), "cleared")
+		_ = database.RecordAlertHistory(db.AlertHistoryRecord{
+			AlertKey:  a.Key,
+			Severity:  string(a.Severity),
+			Title:     a.Title,
+			Detail:    a.Detail,
+			Delivered: a.Delivered,
+			LastError: a.LastError,
+			Resolved:  resolved,
+		})
+	}
 	alertEngine.Start(reaperCtx, func() alerts.SignalSnapshot {
 		psi := runtime.ReadHostPressure(cfg.DataDir, 0)
 		agg := edgeProxy.Metrics.AggregateRecent(5 * time.Minute)
@@ -222,8 +272,11 @@ func main() {
 	}
 	mux.HandleFunc("/register", withRateLimit(authLimiter, handlers.RegisterHandler(database)))
 	mux.HandleFunc("/signup", withRateLimit(authLimiter, handlers.RegisterHandler(database)))
-	mux.HandleFunc("/login", withRateLimit(authLimiter, handlers.LoginHandler(database)))
-	mux.HandleFunc("/admin/login", withRateLimit(authLimiter, handlers.AdminLoginHandler(database)))
+	mux.HandleFunc("/login", withRateLimit(authLimiter, handlers.LoginHandlerWith2FA(database, box)))
+	mux.HandleFunc("/admin/login", withRateLimit(authLimiter, handlers.AdminLoginHandlerWith2FA(database, box)))
+	mux.HandleFunc("/auth/password-reset/request", withRateLimit(authLimiter, handlers.PasswordResetRequestHandler(database)))
+	mux.HandleFunc("/auth/password-reset/confirm", withRateLimit(authLimiter, handlers.PasswordResetConfirmHandler(database)))
+	mux.HandleFunc("/auth/verify-email", withRateLimit(authLimiter, handlers.EmailVerifyConfirmHandler(database)))
 	mux.HandleFunc("/auth/google", withRateLimit(authLimiter, handlers.GoogleLoginHandler(database, cfg.GoogleClientID)))
 	mux.HandleFunc("/auth/google/client-id", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -288,6 +341,17 @@ func main() {
 	mux.HandleFunc("/api/v1/tunnel/list", handlers.RequireAPIAuth(database, "read", handlers.TunnelListHandler(v4Deps)))
 	mux.HandleFunc("/api/v1/capabilities", handlers.CapabilitiesHandler(apiDeps))
 	mux.HandleFunc("/api/v1/status", handlers.PublicPlatformStatusHandler(database, runtimeMgr))
+	mux.HandleFunc("/api/v1/status.xml", handlers.PublicStatusRSSHandler(database, cfg.PublicURL))
+	mux.HandleFunc("/api/v1/templates", handlers.PublicTemplatesHandler())
+	mux.HandleFunc("/api/v1/bug-share/", handlers.PublicBugShareHandler(database, box))
+	mux.HandleFunc("/api/v1/account/2fa", handlers.RequireAuth(database, handlers.AccountTOTPStatusHandler(database)))
+	mux.HandleFunc("/api/v1/account/2fa/setup", handlers.RequireAuth(database, handlers.AccountTOTPSetupHandler(database, box)))
+	mux.HandleFunc("/api/v1/account/2fa/enable", handlers.RequireAuth(database, handlers.AccountTOTPEnableHandler(database, box)))
+	mux.HandleFunc("/api/v1/account/2fa/disable", handlers.RequireAuth(database, handlers.AccountTOTPDisableHandler(database, box)))
+	mux.HandleFunc("/api/v1/account/sessions", handlers.RequireAuth(database, handlers.AccountSessionsHandler(database)))
+	mux.HandleFunc("/api/v1/account/export", handlers.RequireAuth(database, handlers.AccountExportHandler(database)))
+	mux.HandleFunc("/api/v1/account/verify-email", handlers.RequireAuth(database, handlers.EmailVerifyRequestHandler(database)))
+	mux.HandleFunc("/api/v1/account", handlers.RequireAuth(database, handlers.AccountDeleteHandler(database)))
 	mux.HandleFunc("/api/v1/badge/", handlers.PublicBadgeHandler(database))
 	mux.HandleFunc("/api/v1/receipt/", handlers.PublicReceiptHandler(database))
 	mux.HandleFunc("/beacon.js", handlers.BeaconScriptHandler())
@@ -339,7 +403,10 @@ func main() {
 	mux.HandleFunc("/admin/analytics", handlers.RequireAdmin(database, handlers.AdminAnalyticsHandler(database)))
 	mux.HandleFunc("/admin/metrics", handlers.RequireAdmin(database, handlers.AdminPrometheusHandler(metricsDeps)))
 	mux.HandleFunc("/admin/alerts", handlers.RequireAdmin(database, handlers.AdminAlertsHandler(alertEngine)))
+	mux.HandleFunc("/admin/alerts/history", handlers.RequireAdmin(database, handlers.AdminAlertHistoryHandler(database)))
 	mux.HandleFunc("/admin/alerts/test", handlers.RequireAdmin(database, handlers.AdminAlertsTestHandler(alertEngine)))
+	mux.HandleFunc("/admin/incidents", handlers.RequireAdmin(database, handlers.AdminIncidentsHandler(database)))
+	mux.HandleFunc("/admin/ops-events", handlers.RequireAdmin(database, handlers.AdminOpsEventsHandler(database)))
 	mux.HandleFunc("/admin/backups", handlers.RequireAdmin(database, handlers.AdminBackupsListHandler(backupDeps)))
 	mux.HandleFunc("/admin/backups/download", handlers.RequireAdmin(database, handlers.AdminBackupDownloadHandler(backupDeps)))
 	mux.HandleFunc("/admin/backups/replicate", handlers.RequireAdmin(database, handlers.AdminBackupReplicateHandler(backupDeps)))
@@ -355,13 +422,13 @@ func main() {
 	mux.HandleFunc("/admin/delete", handlers.RequireAdmin(database, handlers.DeleteHandler(adminDeps)))
 
 	rc := runtimeMgr.Capabilities()
-	log.Printf("geohost v3.0 listening on %s | upload=%dMB extracted=%dMB | docker=%v runtime=%s | github_oauth=%v",
-		cfg.ListenAddr,
-		cfg.MaxUploadBytes/(1024*1024),
-		cfg.MaxExtractedBytes/(1024*1024),
-		rc.DockerAvailable,
-		rc.ActiveRuntime,
-		gh.Configured(),
+	slog.Info("geohost listening",
+		"addr", cfg.ListenAddr,
+		"upload_mb", cfg.MaxUploadBytes/(1024*1024),
+		"extracted_mb", cfg.MaxExtractedBytes/(1024*1024),
+		"docker", rc.DockerAvailable,
+		"runtime", rc.ActiveRuntime,
+		"github_oauth", gh.Configured(),
 	)
 
 	srv := &http.Server{
@@ -379,7 +446,7 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
-		log.Printf("geohost v4.0 dynamic edge proxy listening on 127.0.0.1:8081 (scale-to-zero, canary, circuit breakers, tunnels)")
+		slog.Info("dynamic edge proxy listening", "addr", "127.0.0.1:8081")
 		if err := edgeSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("edge proxy error: %v", err)
 		}
@@ -392,14 +459,14 @@ func main() {
 	}()
 
 	<-stop
-	log.Println("geohost shutting down gracefully (draining up to 20s)...")
+	slog.Info("geohost shutting down gracefully", "timeout_s", 20)
 	cancelReaper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_ = edgeSrv.Shutdown(ctx)
 	edgeProxy.CloseIdleConnections()
 	_ = srv.Shutdown(ctx)
-	log.Println("geohost shutdown complete.")
+	slog.Info("geohost shutdown complete")
 }
 
 func readDiskFreePct(dir string) float64 {

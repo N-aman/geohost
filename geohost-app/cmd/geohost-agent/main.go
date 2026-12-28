@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -82,7 +82,8 @@ func main() {
 	healthAddr := envOr("GEOHOST_AGENT_LISTEN", "127.0.0.1:9091")
 
 	if token == "" {
-		log.Fatal("GEOHOST_AGENT_TOKEN is required to authenticate with the GeoHost control plane")
+		slog.Error("GEOHOST_AGENT_TOKEN is required to authenticate with the GeoHost control plane")
+		os.Exit(1)
 	}
 
 	go func() {
@@ -105,14 +106,14 @@ func main() {
 		req.Header.Set("X-GeoHost-Agent-Token", token)
 		resp, err := client.Do(req)
 		if err != nil {
-			log.Printf("heartbeat failed: %v", err)
+			slog.Warn("heartbeat failed", "err", err)
 			return
 		}
 		_ = resp.Body.Close()
-		log.Printf("heartbeat sent -> %s (%d)", controlURL, resp.StatusCode)
+		slog.Info("heartbeat sent", "control_url", controlURL, "status", resp.StatusCode)
 	}
 
-	log.Printf("geohost-agent starting: node=%s region=%s control=%s", nodeID, region, controlURL)
+	slog.Info("geohost-agent starting", "node", nodeID, "region", region, "control_url", controlURL)
 	send()
 	ticker := time.NewTicker(15 * time.Second)
 	for range ticker.C {

@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -100,21 +100,21 @@ func GitHubAuthCallbackHandler(deps GitHubDeps) http.HandlerFunc {
 
 		accessToken, err := deps.GitHub.ExchangeCode(ctx, code)
 		if err != nil {
-			log.Printf("github oauth exchange failed: %v", err)
+			slog.Warn("github oauth exchange failed", "err", err)
 			http.Redirect(w, r, "/login?error=github_exchange_failed", http.StatusFound)
 			return
 		}
 
 		profile, err := deps.GitHub.GetUser(ctx, accessToken)
 		if err != nil {
-			log.Printf("github profile fetch failed: %v", err)
+			slog.Warn("github profile fetch failed", "err", err)
 			http.Redirect(w, r, "/login?error=github_profile_failed", http.StatusFound)
 			return
 		}
 
 		tokenEnc, err := deps.Box.Encrypt(accessToken)
 		if err != nil {
-			log.Printf("github token encrypt failed: %v", err)
+			slog.Error("github token encrypt failed", "err", err)
 			http.Redirect(w, r, "/login?error=internal_error", http.StatusFound)
 			return
 		}
@@ -129,7 +129,7 @@ func GitHubAuthCallbackHandler(deps GitHubDeps) http.HandlerFunc {
 		if isConnect {
 			if uid, _, _, ok := AuthenticateRequest(deps.DB, r); ok {
 				if err := deps.DB.LinkGitHubAccount(uid, ghID, profile.Login, tokenEnc); err != nil {
-					log.Printf("github link failed: %v", err)
+					slog.Error("github link failed", "err", err)
 					http.Redirect(w, r, "/settings?error=github_link_failed", http.StatusFound)
 					return
 				}
@@ -141,7 +141,7 @@ func GitHubAuthCallbackHandler(deps GitHubDeps) http.HandlerFunc {
 
 		userID, err := deps.DB.FindOrCreateGitHubUser(profile.Email, ghID, profile.Login, displayName, tokenEnc)
 		if err != nil {
-			log.Printf("github user create/find failed: %v", err)
+			slog.Error("github user create/find failed", "err", err)
 			http.Redirect(w, r, "/login?error=github_user_failed", http.StatusFound)
 			return
 		}
@@ -375,7 +375,7 @@ func (deps GitHubDeps) triggerWebhookDeploy(project *db.ProjectDetail, sha, bran
 		CommitMsg: fmt.Sprintf("Push to %s", branch),
 	})
 	if err != nil {
-		log.Printf("webhook: failed creating deployment for project %d: %v", project.ID, err)
+		slog.Error("webhook deployment creation failed", "project_id", project.ID, "err", err)
 		return
 	}
 	var token string
@@ -502,7 +502,7 @@ func (deps GitHubDeps) handlePullRequestEvent(w http.ResponseWriter, r *http.Req
 					SPAFallback: parent.SPAFallback, Status: "pending", ScanScore: 100,
 				})
 				if err != nil {
-					log.Printf("preview: failed creating preview project for PR #%d: %v", prNum, err)
+					slog.Error("preview project creation failed", "pr_number", prNum, "err", err)
 					continue
 				}
 				_ = deps.DB.MarkProjectAsPreview(pid, parent.ID, prNum)

@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -101,13 +101,13 @@ func (m *Manager) reapIdleProjects(ctx context.Context) {
 			if err := m.Runtime.PauseContainer(sctx, p.RuntimeContainerID); err == nil {
 				_ = m.DB.SetProjectRuntime(p.ID, p.RuntimeContainerID, p.RuntimePort, "paused")
 				m.DB.RecordAuditLog(&p.ID, "runtime.auto_paused", nil, p.RuntimeContainerID)
-				log.Printf("autosleep: cgroup-paused idle container %s (project %s)", p.RuntimeContainerID, p.Subdomain)
+				slog.Info("autosleep cgroup-paused idle container", "container_id", p.RuntimeContainerID, "subdomain", p.Subdomain)
 			}
 		} else {
 			if err := m.Runtime.StopContainer(sctx, p.RuntimeContainerID); err == nil {
 				_ = m.DB.SetProjectRuntime(p.ID, p.RuntimeContainerID, p.RuntimePort, "sleeping")
 				m.DB.RecordAuditLog(&p.ID, "runtime.auto_slept", nil, p.RuntimeContainerID)
-				log.Printf("autosleep: stopped idle container %s (project %s)", p.RuntimeContainerID, p.Subdomain)
+				slog.Info("autosleep stopped idle container", "container_id", p.RuntimeContainerID, "subdomain", p.Subdomain)
 			}
 		}
 		cancel()
@@ -933,7 +933,7 @@ func (m *Manager) deployDynamicWorkspace(
 	}
 	m.InvalidateProject(project.ID, project.Subdomain)
 
-	// 6b. Sign immutable SLSA-lite Ed25519 Build Receipt pinned to Docker image digest
+	// 6b. Sign immutable SLSA-lite Ed25519 Build Receipt + SLSA v1.2 in-toto provenance pinned to Docker image digest
 	digest := m.Runtime.ImageDigest(ctx, imageTag)
 	if digest == "" {
 		digest = imageTag
@@ -956,6 +956,18 @@ func (m *Manager) deployDynamicWorkspace(
 				shortDigest = shortDigest[:22]
 			}
 			m.emitLog(deployID, fmt.Sprintf("Signed build receipt minted (ed25519 key=%s digest=%s)", signed.SignerKeyID, shortDigest))
+		}
+		// Mint SLSA v1.2 in-toto provenance statement signed by the same derived Ed25519 key
+		_, privKey, _ := gecrypto.DeriveReceiptSigner(string(m.Cfg.EncryptionKey))
+		now := time.Now().UTC()
+		startedAt := now
+		if dep, dErr := m.DB.GetDeployment(deployID); dErr == nil && dep != nil && !dep.CreatedAt.IsZero() {
+			startedAt = dep.CreatedAt
+		}
+		cleanHex := strings.TrimPrefix(digest, "sha256:")
+		prov := BuildSLSAProvenance(imageTag, cleanHex, project.RepoURL, "", "https://geohost.site/builder/v1", startedAt, now, privKey)
+		if rawProv, pErr := json.Marshal(prov); pErr == nil {
+			_ = m.DB.SaveProjectSLSAProvenance(project.ID, string(rawProv))
 		}
 	}
 

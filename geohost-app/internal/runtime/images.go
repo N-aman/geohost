@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"geohost/internal/cmdutil"
 )
 
 // SelectImagesToPrune chooses older geohost/app-<id>:<deployID> tags to remove
@@ -68,7 +70,7 @@ func (m *Manager) PruneProjectImages(ctx context.Context, projectID int64, keepC
 	toRemove := SelectImagesToPrune(lines, keepCount, protected)
 	var removed []string
 	for _, tag := range toRemove {
-		if err := exec.CommandContext(ctx, "docker", "rmi", tag).Run(); err == nil {
+		if _, err := cmdutil.RunCaptured(ctx, "docker", "rmi", tag); err == nil {
 			removed = append(removed, tag)
 		}
 	}

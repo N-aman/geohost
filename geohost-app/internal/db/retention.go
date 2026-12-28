@@ -3,7 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 )
 
@@ -93,10 +93,9 @@ func (d *DB) StartRetentionScheduler(ctx context.Context, policy RetentionPolicy
 			return
 		case <-initial.C:
 			if rep, err := d.RunRetentionPrune(policy); err != nil {
-				log.Printf("retention: prune error: %v", err)
+				slog.Error("retention prune failed", "err", err)
 			} else if rep.SessionsDeleted+rep.PageviewsDeleted+rep.EngagementDeleted+rep.AuditDeleted > 0 {
-				log.Printf("retention: pruned sessions=%d pageviews=%d engagement=%d audit=%d",
-					rep.SessionsDeleted, rep.PageviewsDeleted, rep.EngagementDeleted, rep.AuditDeleted)
+				slog.Info("retention pruned", "sessions", rep.SessionsDeleted, "pageviews", rep.PageviewsDeleted, "engagement", rep.EngagementDeleted, "audit", rep.AuditDeleted)
 			}
 		}
 
@@ -108,10 +107,9 @@ func (d *DB) StartRetentionScheduler(ctx context.Context, policy RetentionPolicy
 				return
 			case <-ticker.C:
 				if rep, err := d.RunRetentionPrune(policy); err != nil {
-					log.Printf("retention: scheduled prune error: %v", err)
+					slog.Error("retention scheduled prune failed", "err", err)
 				} else {
-					log.Printf("retention: scheduled sweep sessions=%d pageviews=%d engagement=%d audit=%d",
-						rep.SessionsDeleted, rep.PageviewsDeleted, rep.EngagementDeleted, rep.AuditDeleted)
+					slog.Info("retention scheduled sweep", "sessions", rep.SessionsDeleted, "pageviews", rep.PageviewsDeleted, "engagement", rep.EngagementDeleted, "audit", rep.AuditDeleted)
 				}
 			}
 		}

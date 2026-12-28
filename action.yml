@@ -1,0 +1,50 @@
+name: "Deploy to GeoHost"
+description: "Deploy a static or dynamic containerized app to GeoHost using an API token (gh_live_...)."
+branding:
+  icon: "upload-cloud"
+  color: "yellow"
+
+inputs:
+  geohost_url:
+    description: "GeoHost control plane base URL"
+    required: false
+    default: "https://geohost.site"
+  token:
+    description: "GeoHost API token with deploy scope (store in GitHub Secrets)"
+    required: true
+  subdomain:
+    description: "Target GeoHost subdomain (without base domain)"
+    required: true
+  directory:
+    description: "Directory to package and upload as a .tar.gz archive"
+    required: false
+    default: "."
+
+outputs:
+  live_url:
+    description: "Deployed application URL"
+    value: ${{ steps.deploy.outputs.live_url }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Package & deploy archive to GeoHost
+      id: deploy
+      shell: bash
+      env:
+        GEOHOST_URL: ${{ inputs.geohost_url }}
+        GEOHOST_TOKEN: ${{ inputs.token }}
+        GEOHOST_SUBDOMAIN: ${{ inputs.subdomain }}
+        GEOHOST_DIR: ${{ inputs.directory }}
+      run: |
+        set -euo pipefail
+        ARCHIVE="$(mktemp /tmp/geohost-deploy-XXXXXX.tar.gz)"
+        trap 'rm -f "$ARCHIVE"' EXIT
+        tar -czf "$ARCHIVE" --exclude='.git' --exclude='node_modules' --exclude='.env*' -C "$GEOHOST_DIR" .
+        RESP=$(curl -fsS -X POST "${GEOHOST_URL%/}/api/v1/deploy/archive" \
+          -H "Authorization: Bearer ${GEOHOST_TOKEN}" \
+          -F "subdomain=${GEOHOST_SUBDOMAIN}" \
+          -F "file=@${ARCHIVE}")
+        echo "$RESP"
+        URL=$(echo "$RESP" | grep -oE 'https://[^"]+' | head -n1 || true)
+        echo "live_url=${URL}" >> "$GITHUB_OUTPUT"

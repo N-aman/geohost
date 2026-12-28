@@ -12,6 +12,7 @@ const (
 	maxEdgeCacheBytes      = 32 * 1024 * 1024 // 32 MB total
 	maxEdgeCacheEntryBytes = 512 * 1024       // 512 KB per asset
 	edgeCacheTTL           = 30 * time.Minute
+	edgeCacheStaleGrace    = 24 * time.Hour // retained for stale-if-error fallback
 )
 
 type cachedAsset struct {
@@ -52,12 +53,29 @@ func (c *AssetCache) Get(key string) (cachedAsset, bool) {
 		return cachedAsset{}, false
 	}
 	if time.Now().After(item.expiresAt) {
-		c.mu.Lock()
-		if cur, exists := c.entries[key]; exists && time.Now().After(cur.expiresAt) {
-			c.total -= int64(len(cur.body))
-			delete(c.entries, key)
+		if time.Now().After(item.expiresAt.Add(edgeCacheStaleGrace)) {
+			c.mu.Lock()
+			if cur, exists := c.entries[key]; exists && time.Now().After(cur.expiresAt.Add(edgeCacheStaleGrace)) {
+				c.total -= int64(len(cur.body))
+				delete(c.entries, key)
+			}
+			c.mu.Unlock()
 		}
-		c.mu.Unlock()
+		return cachedAsset{}, false
+	}
+	return item, true
+}
+
+// GetStale returns an asset even after its fresh TTL expired (up to edgeCacheStaleGrace)
+// so edgeproxy can serve stale-if-error responses when an upstream container is degraded.
+func (c *AssetCache) GetStale(key string) (cachedAsset, bool) {
+	if c == nil {
+		return cachedAsset{}, false
+	}
+	c.mu.RLock()
+	item, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok || time.Now().After(item.expiresAt.Add(edgeCacheStaleGrace)) {
 		return cachedAsset{}, false
 	}
 	return item, true

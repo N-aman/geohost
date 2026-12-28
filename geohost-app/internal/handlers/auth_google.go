@@ -3,7 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -44,7 +44,7 @@ func GoogleLoginHandler(database *db.DB, clientID string) http.HandlerFunc {
 		// If clientID is configured, it strictly enforces audience == clientID.
 		payload, err := idtoken.Validate(ctx, req.Credential, clientID)
 		if err != nil {
-			log.Printf("auth_google: token validation failed: %v", err)
+			slog.Warn("google auth token validation failed", "err", err)
 			http.Error(w, "invalid or expired google token", http.StatusUnauthorized)
 			return
 		}
@@ -71,14 +71,14 @@ func finishGoogleLogin(w http.ResponseWriter, database *db.DB, claims map[string
 
 	userID, err := database.FindOrCreateGoogleUser(email, googleSub, name)
 	if err != nil {
-		log.Printf("auth_google: failed creating user for %s: %v", email, err)
+		slog.Error("google auth user creation failed", "email", email, "err", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 
 	token, err := database.CreateSession(userID, sessionTTL)
 	if err != nil {
-		log.Printf("auth_google: failed creating session: %v", err)
+		slog.Error("google auth session creation failed", "err", err)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}

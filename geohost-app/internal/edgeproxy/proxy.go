@@ -14,7 +14,7 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"log"
+	"log/slog"
 	"math/rand"
 	"net"
 	"net/http"
@@ -50,6 +50,7 @@ type Proxy struct {
 	CrashLoop  *runtime.CrashLoopGuard
 	Routing    *RoutingStore
 	Bulkhead   *Bulkhead
+	SF         *Singleflight
 	DataDir    string
 
 	transport *http.Transport
@@ -101,6 +102,7 @@ func New(database *db.DB, rt *runtime.Manager, brk *breaker.Manager, tunnels *ru
 		CrashLoop:  runtime.NewCrashLoopGuard(),
 		Routing:    NewRoutingStore(),
 		Bulkhead:   NewBulkhead(defaultMaxInflightPerProject),
+		SF:         NewSingleflight(),
 		transport:  newPooledTransport(),
 		lastTouch:  make(map[int64]time.Time),
 		waking:     make(map[int64]*wakeCall),
@@ -284,7 +286,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		isLeader, err := p.wakeContainer(r.Context(), project)
 		if err != nil {
-			log.Printf("edgeproxy: cold-start wake failed for project %d: %v", projectID, err)
+			slog.Warn("edgeproxy cold-start wake failed", "project_id", projectID, "err", err)
 			if isLeader {
 				if runtime.IsContainerNotFound(err) {
 					_ = p.DB.SetProjectRuntime(projectID, "", project.RuntimePort, "missing")
@@ -349,33 +351,60 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && !reqHasAuth && p.Assets != nil && IsCacheableAsset(r.URL.Path, "") {
 		cacheKey = fmt.Sprintf("%d:%s", projectID, r.URL.Path)
 		if item, ok := p.Assets.Get(cacheKey); ok {
-			if item.contentType != "" {
-				w.Header().Set("Content-Type", item.contentType)
-			}
-			if item.cacheControl != "" {
-				w.Header().Set("Cache-Control", item.cacheControl)
-			}
-			if item.etag != "" {
-				w.Header().Set("ETag", item.etag)
-			}
-			w.Header().Set("X-GeoHost-Track", track)
-			ApplyEdgeCacheHints(r.URL.Path, w.Header())
-			ApplyResponseHardening(w.Header())
-			if MatchesIfNoneMatch(r.Header.Get("If-None-Match"), item.etag) {
-				w.Header().Set("X-GeoHost-Edge-Cache", "HIT-304")
-				w.WriteHeader(http.StatusNotModified)
-				if p.Metrics != nil {
-					p.Metrics.Record(projectID, r.URL.Path, http.StatusNotModified, 0, 0, true, true)
-				}
-				return
-			}
-			w.Header().Set("X-GeoHost-Edge-Cache", "HIT")
-			w.WriteHeader(http.StatusOK)
-			n, _ := w.Write(item.body)
-			if p.Metrics != nil {
-				p.Metrics.Record(projectID, r.URL.Path, http.StatusOK, 0, int64(n), true, true)
-			}
+			p.serveCachedAsset(w, r, projectID, track, item, "HIT")
 			return
+		}
+		// Singleflight coalescing on cache miss: concurrent identical GETs share one upstream fetch.
+		if p.SF != nil {
+			sfVal, sfErr, shared := p.SF.Do(cacheKey, func() ([]byte, error) {
+				if item, ok := p.Assets.Get(cacheKey); ok {
+					return item.body, nil
+				}
+				sfCtx, sfCancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer sfCancel()
+				fetchReq, err := http.NewRequestWithContext(sfCtx, http.MethodGet, targetURL.String()+r.URL.RequestURI(), nil)
+				if err != nil {
+					return nil, err
+				}
+				fetchReq.Host = origHost
+				fetchReq.Header.Set("X-Forwarded-Host", origHost)
+				fetchReq.Header.Set("X-Request-Id", reqID)
+				client := &http.Client{Transport: p.transport, Timeout: 15 * time.Second}
+				resp, err := client.Do(fetchReq)
+				if err != nil {
+					return nil, err
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Encoding") != "" ||
+					strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "private") ||
+					strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "no-store") ||
+					resp.Header.Get("Set-Cookie") != "" {
+					return nil, fmt.Errorf("upstream status %d", resp.StatusCode)
+				}
+				body, err := io.ReadAll(io.LimitReader(resp.Body, maxEdgeCacheEntryBytes+1))
+				if err != nil || len(body) > maxEdgeCacheEntryBytes {
+					return nil, fmt.Errorf("asset exceeds cache cap")
+				}
+				p.Assets.Set(cacheKey, body, resp.Header.Get("Content-Type"), resp.Header.Get("Cache-Control"), resp.Header.Get("ETag"))
+				return body, nil
+			})
+			if sfErr == nil && len(sfVal) > 0 {
+				if item, ok := p.Assets.Get(cacheKey); ok {
+					label := "MISS"
+					if shared {
+						label = "COALESCED"
+					}
+					p.serveCachedAsset(w, r, projectID, track, item, label)
+					return
+				}
+			}
+			// stale-if-error fallback when upstream failed or returned 5xx
+			if sfErr != nil {
+				if stale, ok := p.Assets.GetStale(cacheKey); ok {
+					p.serveCachedAsset(w, r, projectID, track, stale, "STALE-IF-ERROR")
+					return
+				}
+			}
 		}
 	}
 
@@ -531,10 +560,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-GeoHost-Edge-Error", "crash_loop_backoff")
 			http.Error(w, "container temporarily backed off after repeated failures", http.StatusServiceUnavailable)
 		} else {
-			log.Printf("edgeproxy: transient dial error for project %d port %d (%v); waiting for upstream readiness...", projectID, targetPort, lastProxyErr)
+			slog.Warn("edgeproxy transient dial error; waiting for upstream readiness", "project_id", projectID, "port", targetPort, "err", lastProxyErr)
 			if project.RuntimeContainerID != "" && p.Runtime != nil && track == "stable" {
 				if startErr := p.Runtime.StartContainer(r.Context(), project.RuntimeContainerID); startErr != nil {
-					log.Printf("edgeproxy: retry start failed for project %d: %v", projectID, startErr)
+					slog.Warn("edgeproxy retry start failed", "project_id", projectID, "err", startErr)
 					if runtime.IsContainerNotFound(startErr) {
 						_ = p.DB.SetProjectRuntime(projectID, "", project.RuntimePort, "missing")
 						p.DB.RecordAuditLog(&projectID, "runtime.container_missing", nil, startErr.Error())
@@ -597,7 +626,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				zero := 0
 				_ = p.DB.UpdateSystemsConfig(pid, db.SystemsConfigUpdate{CanaryWeight: &zero})
 				p.DB.RecordAuditLog(&pid, "canary.auto_rollback", nil, reason)
-				log.Printf("edgeproxy: AUTO-ROLLBACK canary for project %d: %s", pid, reason)
+				slog.Warn("edgeproxy canary auto-rollback", "project_id", pid, "reason", reason)
 			}(projectID, why)
 		}
 	}
@@ -654,13 +683,13 @@ func (p *Proxy) wakeContainer(ctx context.Context, project *db.ProjectDetail) (b
 	wctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if project.RuntimeStatus == "paused" {
-		log.Printf("edgeproxy: unpausing cgroup-frozen container %s for project %s (#%d)...", project.RuntimeContainerID, project.Subdomain, project.ID)
+		slog.Info("edgeproxy unpausing cgroup-frozen container", "container_id", project.RuntimeContainerID, "subdomain", project.Subdomain, "project_id", project.ID)
 		if err := p.Runtime.UnpauseContainer(wctx, project.RuntimeContainerID); err != nil {
 			wc.err = err
 			return true, err
 		}
 	} else {
-		log.Printf("edgeproxy: waking sleeping container %s for project %s (#%d)...", project.RuntimeContainerID, project.Subdomain, project.ID)
+		slog.Info("edgeproxy waking sleeping container", "container_id", project.RuntimeContainerID, "subdomain", project.Subdomain, "project_id", project.ID)
 		if err := p.Runtime.StartContainer(wctx, project.RuntimeContainerID); err != nil {
 			wc.err = err
 			return true, err
@@ -742,6 +771,38 @@ func (p *Proxy) serveStaticAccel(w http.ResponseWriter, r *http.Request, project
 }
 
 // maybeTouchProject throttles idle-activity DB updates to at most once per 30s per project.
+func (p *Proxy) serveCachedAsset(w http.ResponseWriter, r *http.Request, projectID int64, track string, item cachedAsset, cacheLabel string) {
+	if item.contentType != "" {
+		w.Header().Set("Content-Type", item.contentType)
+	}
+	if item.cacheControl != "" {
+		w.Header().Set("Cache-Control", item.cacheControl)
+	}
+	if item.etag != "" {
+		w.Header().Set("ETag", item.etag)
+	}
+	w.Header().Set("X-GeoHost-Track", track)
+	ApplyEdgeCacheHints(r.URL.Path, w.Header())
+	ApplyResponseHardening(w.Header())
+	if p.Routing != nil {
+		p.Routing.ApplyCustomHeaders(projectID, r.URL.Path, w.Header())
+	}
+	if cacheLabel == "HIT" && MatchesIfNoneMatch(r.Header.Get("If-None-Match"), item.etag) {
+		w.Header().Set("X-GeoHost-Edge-Cache", "HIT-304")
+		w.WriteHeader(http.StatusNotModified)
+		if p.Metrics != nil {
+			p.Metrics.Record(projectID, r.URL.Path, http.StatusNotModified, 0, 0, true, true)
+		}
+		return
+	}
+	w.Header().Set("X-GeoHost-Edge-Cache", cacheLabel)
+	w.WriteHeader(http.StatusOK)
+	n, _ := w.Write(item.body)
+	if p.Metrics != nil {
+		p.Metrics.Record(projectID, r.URL.Path, http.StatusOK, 0, int64(n), cacheLabel != "MISS", true)
+	}
+}
+
 func (p *Proxy) maybeTouchProject(projectID int64) {
 	if p == nil || p.DB == nil || projectID <= 0 {
 		return

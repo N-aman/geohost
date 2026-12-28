@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"geohost/internal/auth2fa"
+	gecrypto "geohost/internal/crypto"
 	"geohost/internal/db"
 )
 
@@ -23,6 +25,7 @@ type loginRequest struct {
 	Email       string `json:"email"`
 	Password    string `json:"password"`
 	DisplayName string `json:"display_name,omitempty"`
+	TOTPCode    string `json:"totp_code,omitempty"`
 }
 
 // RegisterHandler creates a new standard user account via email + password and sets an HttpOnly session cookie.
@@ -49,7 +52,7 @@ func RegisterHandler(database *db.DB) http.HandlerFunc {
 		}
 		token, err := database.CreateSession(userID, sessionTTL)
 		if err != nil {
-			log.Printf("register: error creating session: %v", err)
+			slog.Error("register session creation failed", "err", err)
 			WriteJSONError(w, http.StatusInternalServerError, "failed to create session")
 			return
 		}
@@ -71,15 +74,25 @@ func RegisterHandler(database *db.DB) http.HandlerFunc {
 // LoginHandler authenticates a user via email + password and sets an HttpOnly cookie.
 // Always returns structured JSON errors so frontend fetch callers never hit JSON parse failures.
 func LoginHandler(database *db.DB) http.HandlerFunc {
-	return loginHandlerInternal(database, false)
+	return loginHandlerInternal(database, nil, false)
+}
+
+// LoginHandlerWith2FA enforces optional TOTP 2FA verification when enabled on the account.
+func LoginHandlerWith2FA(database *db.DB, box *gecrypto.SecretBox) http.HandlerFunc {
+	return loginHandlerInternal(database, box, false)
 }
 
 // AdminLoginHandler authenticates an administrator (is_admin = 1) via email + password.
 func AdminLoginHandler(database *db.DB) http.HandlerFunc {
-	return loginHandlerInternal(database, true)
+	return loginHandlerInternal(database, nil, true)
 }
 
-func loginHandlerInternal(database *db.DB, adminOnly bool) http.HandlerFunc {
+// AdminLoginHandlerWith2FA enforces optional TOTP 2FA on admin password logins.
+func AdminLoginHandlerWith2FA(database *db.DB, box *gecrypto.SecretBox) http.HandlerFunc {
+	return loginHandlerInternal(database, box, true)
+}
+
+func loginHandlerInternal(database *db.DB, box *gecrypto.SecretBox, adminOnly bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -102,18 +115,43 @@ func loginHandlerInternal(database *db.DB, adminOnly bool) http.HandlerFunc {
 		}
 		if err != nil {
 			if errors.Is(err, db.ErrInvalidCredentials) {
-				log.Printf("login: invalid credentials for email %q (adminOnly=%v)", cleanEmail, adminOnly)
+				slog.Warn("login invalid credentials", "email", cleanEmail, "admin_only", adminOnly)
 				WriteJSONError(w, http.StatusUnauthorized, "Invalid email or password.")
 				return
 			}
-			log.Printf("login: error authenticating: %v", err)
+			slog.Error("login authentication error", "err", err)
 			WriteJSONError(w, http.StatusInternalServerError, "internal authentication error")
 			return
 		}
 
+		// Optional RFC 6238 TOTP 2FA challenge when enabled on the account.
+		if box != nil {
+			if st, tErr := database.GetUserTOTP(userID); tErr == nil && st != nil && st.Enabled {
+				if strings.TrimSpace(req.TOTPCode) == "" {
+					WriteJSON(w, http.StatusUnauthorized, map[string]any{
+						"error":        "Two-factor authentication code required.",
+						"requires_2fa": true,
+					})
+					return
+				}
+				secret, dErr := box.Decrypt(st.SecretEnc)
+				okCode := dErr == nil && auth2fa.Verify(secret, req.TOTPCode, time.Now())
+				if !okCode {
+					used, _ := database.ConsumeTOTPRecoveryCode(userID, req.TOTPCode)
+					if !used {
+						WriteJSON(w, http.StatusUnauthorized, map[string]any{
+							"error":        "Invalid 2FA or recovery code.",
+							"requires_2fa": true,
+						})
+						return
+					}
+				}
+			}
+		}
+
 		token, err := database.CreateSession(userID, sessionTTL)
 		if err != nil {
-			log.Printf("login: error creating session: %v", err)
+			slog.Error("login session creation failed", "err", err)
 			WriteJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}

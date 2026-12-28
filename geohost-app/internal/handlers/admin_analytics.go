@@ -1,7 +1,7 @@
 package handlers
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 
 	"geohost/internal/db"
@@ -29,7 +29,7 @@ func AdminAnalyticsHandler(database *db.DB) http.HandlerFunc {
 		humansOnly := r.URL.Query().Get("humans_only") == "1" || r.URL.Query().Get("humans_only") == "true"
 		res, err := database.GetPlatformAnalytics(days, humansOnly)
 		if err != nil {
-			log.Printf("admin analytics error: %v", err)
+			slog.Error("admin analytics query failed", "err", err)
 			WriteJSONError(w, http.StatusInternalServerError, "failed computing platform analytics")
 			return
 		}

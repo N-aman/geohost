@@ -6,7 +6,7 @@ package config
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -89,8 +89,7 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("loading encryption key: %w", err)
 	}
 	if createdEnc {
-		log.Printf("config: generated new master encryption key at %s (mode 0600); back this file up or set GEOHOST_ENCRYPTION_KEY",
-			filepath.Join(dataDir, ".geohost.key"))
+		slog.Info("generated new master encryption key", "path", filepath.Join(dataDir, ".geohost.key"), "mode", "0600")
 	}
 
 	// Analytics HMAC secret (never hardcoded)
@@ -102,8 +101,7 @@ func Load() (*Config, error) {
 		}
 		analyticsSecret = fmt.Sprintf("%x", secretBytes)
 		if createdSalt {
-			log.Printf("config: generated new analytics HMAC key at %s (mode 0600)",
-				filepath.Join(dataDir, ".analytics.key"))
+			slog.Info("generated new analytics HMAC key", "path", filepath.Join(dataDir, ".analytics.key"), "mode", "0600")
 		}
 	}
 

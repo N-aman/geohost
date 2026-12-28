@@ -3,6 +3,7 @@ import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom'
 import StatusBadge from '../components/StatusBadge'
 import Toast from '../components/Toast'
 import ConfirmModal from '../components/ConfirmModal'
+import ProjectToolsPanel from '../components/ProjectToolsPanel'
 import SandboxTerminal from '../components/SandboxTerminal'
 
 export default function ProjectDetail() {
@@ -2163,6 +2164,7 @@ export default function ProjectDetail() {
             </p>
             <button onClick={handleDeleteProject} className="btn-danger">Delete Project Permanently</button>
           </div>
+          <ProjectToolsPanel project={project} onToast={setToast} />
         </div>
       )}
       {confirmState && (

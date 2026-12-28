@@ -404,6 +404,10 @@ func (d *DB) migrate() error {
 		return fmt.Errorf("executing indexes: %w", err)
 	}
 
+	if _, err := d.ApplyMigrations(AllMigrations()); err != nil {
+		return fmt.Errorf("applying versioned migrations: %w", err)
+	}
+
 	return nil
 }
 

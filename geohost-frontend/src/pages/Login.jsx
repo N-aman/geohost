@@ -6,6 +6,8 @@ export default function Login() {
   const [displayName, setDisplayName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [totpCode, setTotpCode] = useState('')
+  const [needs2FA, setNeeds2FA] = useState(false)
   const [error, setError] = useState('')
   const [ready, setReady] = useState(false)
   const [clientId, setClientId] = useState(import.meta.env.VITE_GOOGLE_CLIENT_ID || '')
@@ -97,7 +99,7 @@ export default function Login() {
       const endpoint = mode === 'register' ? '/register' : '/login'
       const payload = mode === 'register'
         ? { email: email.trim(), password, display_name: displayName.trim() }
-        : { email: email.trim(), password }
+        : { email: email.trim(), password, ...(totpCode.trim() ? { totp_code: totpCode.trim() } : {}) }
 
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -114,6 +116,9 @@ export default function Login() {
         data = null
       }
       if (!res.ok) {
+        if (data?.requires_2fa) {
+          setNeeds2FA(true)
+        }
         throw new Error(data?.error || raw.trim() || (mode === 'register' ? 'Could not create account' : 'Invalid email or password'))
       }
       navigate(from, { replace: true })
@@ -334,6 +339,22 @@ export default function Login() {
               required
             />
           </div>
+
+          {needs2FA && mode === 'login' && (
+            <div>
+              <label style={{ display: 'block', fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                2FA CODE (OR RECOVERY CODE)
+              </label>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="123456"
+                value={totpCode}
+                onChange={e => setTotpCode(e.target.value)}
+                required
+              />
+            </div>
+          )}
 
           <button
             type="submit"

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import ConfigImporterPanel from '../components/ConfigImporterPanel'
 
 const DEFAULT_STATIC_HTML = `<!doctype html>
 <html lang="en">
@@ -885,6 +886,7 @@ geohost deploy ./dist --subdomain ${subdomain || 'my-app'} --type ${projectType}
           </div>
         </form>
       )}
+      <ConfigImporterPanel />
     </div>
   )
 }

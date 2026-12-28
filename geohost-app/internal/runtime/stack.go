@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"geohost/internal/cmdutil"
 )
 
 // ServiceSpec describes a co-located private stack service (PostgreSQL / Redis).
@@ -35,14 +37,11 @@ func (m *Manager) EnsureProjectNetwork(ctx context.Context, projectID int64) (st
 		return "", fmt.Errorf("docker unavailable")
 	}
 	netName := fmt.Sprintf("geohost-proj-%d", projectID)
-	if err := exec.CommandContext(ctx, "docker", "network", "inspect", netName).Run(); err == nil {
+	if _, err := cmdutil.RunCaptured(ctx, "docker", "network", "inspect", netName); err == nil {
 		return netName, nil
 	}
-	cmd := exec.CommandContext(ctx, "docker", "network", "create", "--driver", "bridge", netName)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("creating private project network: %s", strings.TrimSpace(stderr.String()))
+	if _, err := cmdutil.RunCaptured(ctx, "docker", "network", "create", "--driver", "bridge", netName); err != nil {
+		return "", fmt.Errorf("creating private project network: %w", err)
 	}
 	return netName, nil
 }
@@ -52,7 +51,7 @@ func (m *Manager) AttachContainerToNetwork(ctx context.Context, containerID, net
 	if !m.caps.DockerAvailable || containerID == "" || netName == "" {
 		return
 	}
-	_ = exec.CommandContext(ctx, "docker", "network", "connect", netName, containerID).Run()
+	_, _ = cmdutil.RunCaptured(ctx, "docker", "network", "connect", netName, containerID)
 }
 
 // GetServiceIP resolves a sidecar container's IPv4 address on a specific Docker network
@@ -137,16 +136,13 @@ func (m *Manager) ProvisionService(ctx context.Context, spec ServiceSpec) (*Serv
 	}
 
 	// Remove stale container with same name if present
-	_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
+	_, _ = cmdutil.RunCaptured(ctx, "docker", "rm", "-f", name)
 
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("provisioning %s failed: %s (%w)", spec.ServiceType, strings.TrimSpace(stderr.String()), err)
+	stdout, err := cmdutil.RunCaptured(ctx, "docker", args...)
+	if err != nil {
+		return nil, fmt.Errorf("provisioning %s failed: %w", spec.ServiceType, err)
 	}
-	cid := strings.TrimSpace(stdout.String())
+	cid := strings.TrimSpace(string(stdout))
 	if len(cid) > 12 {
 		cid = cid[:12]
 	}

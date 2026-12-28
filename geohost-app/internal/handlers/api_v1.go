@@ -681,9 +681,17 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 				WriteJSONError(w, http.StatusBadRequest, "only Git/GitHub-connected projects can be redeployed automatically")
 				return
 			}
+			var redeployReq struct {
+				NoCache bool `json:"no_cache"`
+			}
+			_ = json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&redeployReq)
+			commitMsg := "Manual redeploy"
+			if redeployReq.NoCache {
+				commitMsg = "Manual redeploy (no-cache)"
+			}
 			depID, err := deps.DB.CreateDeployment(db.Deployment{
 				ProjectID: projectID, Source: project.SourceType, Status: "queued",
-				Branch: project.RepoBranch, CommitMsg: "Manual redeploy", TriggeredBy: &uid,
+				Branch: project.RepoBranch, CommitMsg: commitMsg, TriggeredBy: &uid,
 			})
 			if err != nil {
 				WriteJSONError(w, http.StatusInternalServerError, "failed to create deployment")
@@ -693,9 +701,9 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 			if enc, err := deps.DB.GetGitHubTokenEnc(uid); err == nil && enc != "" {
 				token, _ = deps.Box.Decrypt(enc)
 			}
-			deps.DB.RecordAuditLog(&projectID, "project.redeploy", &uid, fmt.Sprintf("deploy=%d", depID))
+			deps.DB.RecordAuditLog(&projectID, "project.redeploy", &uid, fmt.Sprintf("deploy=%d no_cache=%v", depID, redeployReq.NoCache))
 			deps.Deployer.DeployFromGitAsync(project, depID, &uid, token, "", project.RepoBranch)
-			WriteJSON(w, http.StatusAccepted, map[string]any{"status": "building", "deployment_id": depID})
+			WriteJSON(w, http.StatusAccepted, map[string]any{"status": "building", "deployment_id": depID, "no_cache": redeployReq.NoCache})
 
 		case "rollback":
 			if r.Method != http.MethodPost {
@@ -952,6 +960,31 @@ func ProjectRouterHandler(deps APIv1Deps) http.HandlerFunc {
 
 		case "config":
 			handleProjectConfig(deps, w, r, uid, project)
+
+		case "cd-settings":
+			ProjectCDSettingsHandler(deps, uid, project)(w, r)
+
+		case "bug-share":
+			CreateBugShareHandler(deps, uid, project)(w, r)
+
+		case "promote":
+			if r.Method != http.MethodPost {
+				WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			var req struct {
+				DeploymentID int64 `json:"deployment_id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeploymentID <= 0 {
+				WriteJSONError(w, http.StatusBadRequest, "valid deployment_id required")
+				return
+			}
+			if err := deps.Deployer.Rollback(project, req.DeploymentID, &uid); err != nil {
+				WriteJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			deps.DB.RecordAuditLog(&projectID, "project.promoted_digest", &uid, fmt.Sprintf("deploy=%d", req.DeploymentID))
+			WriteJSON(w, http.StatusOK, map[string]any{"promoted": true, "deployment_id": req.DeploymentID})
 
 		default:
 			WriteJSONError(w, http.StatusNotFound, "unknown project endpoint")
@@ -1663,6 +1696,16 @@ func DeploymentRouterHandler(deps APIv1Deps) http.HandlerFunc {
 
 		if len(parts) >= 2 && parts[1] == "debug" {
 			handleDeploymentDebugShell(deps, w, r, uid, dep, parts[2:])
+			return
+		}
+		if len(parts) == 2 && parts[1] == "cancel" && r.Method == http.MethodPost {
+			if dep.Status == "live" || dep.Status == "failed" || dep.Status == "canceled" {
+				WriteJSONError(w, http.StatusConflict, "deployment is already terminal: "+dep.Status)
+				return
+			}
+			_ = deps.DB.UpdateDeploymentStatus(dep.ID, "canceled", "", "Canceled by user", 0, "", 0, true)
+			deps.DB.RecordAuditLog(&dep.ProjectID, "deploy.canceled", &uid, fmt.Sprintf("deploy=%d", dep.ID))
+			WriteJSON(w, http.StatusOK, map[string]any{"canceled": true, "deployment_id": dep.ID})
 			return
 		}
 		if len(parts) == 2 && parts[1] == "diagnose" {

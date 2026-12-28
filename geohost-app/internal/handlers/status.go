@@ -1,7 +1,7 @@
 package handlers
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -29,7 +29,7 @@ func StatusHandler(database *db.DB) http.HandlerFunc {
 
 		project, err := database.GetProjectByID(id)
 		if err != nil {
-			log.Printf("status: lookup failed for %d: %v", id, err)
+			slog.Error("status lookup failed", "project_id", id, "err", err)
 			WriteJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}

@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -102,7 +102,7 @@ func (c *Collector) Track(in EventInput) {
 	select {
 	case c.events <- evt:
 	default:
-		log.Println("analytics: buffer full under high load, dropping event")
+		slog.Warn("analytics buffer full; dropping event")
 	}
 }
 
@@ -147,7 +147,7 @@ func (c *Collector) flush(batch []db.PageviewEvent) {
 		return
 	}
 	if err := c.database.BatchRecordPageviews(batch); err != nil {
-		log.Printf("analytics: error flushing batch of %d events: %v", len(batch), err)
+		slog.Error("analytics flush failed", "batch_size", len(batch), "err", err)
 	}
 }
 

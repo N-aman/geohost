@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -14,6 +14,7 @@ import (
 	"github.com/creack/pty"
 	"github.com/gorilla/websocket"
 
+	"geohost/internal/cmdutil"
 	"geohost/internal/db"
 )
 
@@ -56,7 +57,7 @@ func handleWorkspacePTY(deps APIv1Deps, w http.ResponseWriter, r *http.Request, 
 	}
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
-		log.Printf("ws_term: upgrade failed for project %d: %v", p.ID, err)
+		slog.Warn("ws_term upgrade failed", "project_id", p.ID, "err", err)
 		return
 	}
 	defer conn.Close()
@@ -98,7 +99,7 @@ func handleWorkspacePTY(deps APIv1Deps, w http.ResponseWriter, r *http.Request, 
 		go func(name string) {
 			kctx, kcancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer kcancel()
-			_ = exec.CommandContext(kctx, "docker", "rm", "-f", name).Run()
+			_, _ = cmdutil.RunCaptured(kctx, "docker", "rm", "-f", name)
 		}(cname)
 	}()
 

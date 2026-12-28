@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import StatusBadge from '../components/StatusBadge'
 import ConfirmModal from '../components/ConfirmModal'
+import AdminDiagnosticsPanel from '../components/AdminDiagnosticsPanel'
 import Toast from '../components/Toast'
 import {
   GrowthPill,
@@ -1380,6 +1381,7 @@ export default function Admin() {
         </div>
       </div>
       )}
+      <AdminDiagnosticsPanel onToast={setToast} />
     </div>
   )
 }

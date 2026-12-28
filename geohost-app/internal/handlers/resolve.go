@@ -1,7 +1,7 @@
 package handlers
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -116,7 +116,7 @@ func ResolveHandler(deps ResolveDeps) http.HandlerFunc {
 				route, err = deps.DB.ResolveBySubdomain(lookupKey)
 			}
 			if err != nil {
-				log.Printf("resolve: lookup error for %q: %v", lookupKey, err)
+				slog.Error("resolve lookup error", "lookup", lookupKey, "err", err)
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}

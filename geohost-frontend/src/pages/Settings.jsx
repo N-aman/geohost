@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import Toast from '../components/Toast'
+import AccountSecurityPanel from '../components/AccountSecurityPanel'
 
 export default function Settings() {
   const [gh, setGh] = useState({ configured: false, connected: false, username: '' })
@@ -166,6 +167,8 @@ geohost-cli breaker status <project_id>
 geohost-cli stack list <project_id>
 geohost-cli tunnel 3000 --subdomain dev-preview`}</pre>
         </div>
+
+        <AccountSecurityPanel onToast={setToast} />
       </div>
     </div>
   )

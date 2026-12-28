@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -65,7 +65,7 @@ func (d *DebugShellManager) sweepExpired() {
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = d.rt.StopAndRemove(cctx, s.ContainerID)
 		cancel()
-		log.Printf("debugshell: expired TTL sandbox %s (deploy #%d) removed", s.ContainerID, s.DeploymentID)
+		slog.Info("debugshell removed expired sandbox", "container_id", s.ContainerID, "deployment_id", s.DeploymentID)
 	}
 }
 

@@ -4,7 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -78,7 +78,7 @@ func UploadHandler(deps UploadDeps) http.HandlerFunc {
 		// 3. Quota check & collision check
 		existing, err := deps.DB.GetProjectBySubdomain(subdomain)
 		if err != nil {
-			log.Printf("upload: subdomain lookup failed: %v", err)
+			slog.Error("upload subdomain lookup failed", "err", err)
 			WriteJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}

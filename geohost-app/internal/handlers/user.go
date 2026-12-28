@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -25,7 +25,7 @@ func MyProjectsHandler(database *db.DB) http.HandlerFunc {
 
 		projects, err := database.GetProjectsByOwner(userID)
 		if err != nil {
-			log.Printf("user: failed fetching user projects for %d: %v", userID, err)
+			slog.Error("user projects query failed", "user_id", userID, "err", err)
 			http.Error(w, "internal database error", http.StatusInternalServerError)
 			return
 		}
@@ -45,7 +45,7 @@ func PublicProjectsHandler(database *db.DB) http.HandlerFunc {
 
 		projects, err := database.ListPublicProjects()
 		if err != nil {
-			log.Printf("gallery: failed fetching public projects: %v", err)
+			slog.Error("public gallery query failed", "err", err)
 			http.Error(w, "internal database error", http.StatusInternalServerError)
 			return
 		}
@@ -135,7 +135,7 @@ func AnalyticsHandler(database *db.DB) http.HandlerFunc {
 		humansOnly := r.URL.Query().Get("humans_only") == "1" || r.URL.Query().Get("humans_only") == "true"
 		summary, err := database.GetAnalyticsSummary(projectID, days, humansOnly)
 		if err != nil {
-			log.Printf("analytics: failed querying summary for %d: %v", projectID, err)
+			slog.Error("analytics summary query failed", "project_id", projectID, "err", err)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
 		}

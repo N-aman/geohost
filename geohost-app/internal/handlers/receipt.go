@@ -1,16 +1,19 @@
 package handlers
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strings"
 
 	gecrypto "geohost/internal/crypto"
 	"geohost/internal/db"
+	"geohost/internal/deploy"
 )
 
 // PublicReceiptHandler serves GET /api/v1/receipt/{subdomain} returning the
-// project's Ed25519-signed SLSA-lite build receipt along with a live self-check.
+// project's Ed25519-signed SLSA-lite build receipt + SLSA v1.2 in-toto provenance.
 func PublicReceiptHandler(database *db.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -38,10 +41,22 @@ func PublicReceiptHandler(database *db.DB) http.HandlerFunc {
 			return
 		}
 		verified, _ := gecrypto.VerifyBuildReceipt(receipt)
-		w.Header().Set("Cache-Control", "public, max-age=60")
-		WriteJSON(w, http.StatusOK, map[string]any{
+		resp := map[string]any{
 			"verified": verified,
 			"receipt":  receipt,
-		})
+		}
+		if rawProv, _ := database.GetProjectSLSAProvenance(p.ID); rawProv != "" {
+			var stmt deploy.InTotoStatement
+			if json.Unmarshal([]byte(rawProv), &stmt) == nil {
+				slsaVerified := false
+				if pubBytes, err := base64.StdEncoding.DecodeString(receipt.SignerPublicKey); err == nil && len(pubBytes) == ed25519.PublicKeySize {
+					slsaVerified = deploy.VerifySLSAProvenance(stmt, ed25519.PublicKey(pubBytes))
+				}
+				resp["slsa_provenance"] = stmt
+				resp["slsa_verified"] = slsaVerified
+			}
+		}
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		WriteJSON(w, http.StatusOK, resp)
 	}
 }

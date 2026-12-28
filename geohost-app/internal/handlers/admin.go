@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -77,7 +77,7 @@ func ApproveHandler(deps AdminDeps) http.HandlerFunc {
 				WriteJSONError(w, http.StatusConflict, "project is not pending")
 				return
 			}
-			log.Printf("admin: approve failed for project %d: %v", req.ProjectID, err)
+			slog.Error("admin approve failed", "project_id", req.ProjectID, "err", err)
 			WriteJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -88,7 +88,7 @@ func ApproveHandler(deps AdminDeps) http.HandlerFunc {
 		if _, err := os.Stat(src); err == nil {
 			_ = os.RemoveAll(dst)
 			if err := os.Rename(src, dst); err != nil {
-				log.Printf("CRITICAL: project %d approved in DB but file move failed: %v", req.ProjectID, err)
+				slog.Error("CRITICAL: project approved in DB but file move failed", "project_id", req.ProjectID, "err", err)
 				WriteJSONError(w, http.StatusInternalServerError, "approved but file move failed")
 				return
 			}
@@ -268,6 +268,7 @@ func ListProjectsHandler(deps AdminDeps) http.HandlerFunc {
 }
 
 // ListAuditLogsHandler returns recent security/admin audit entries.
+// Supports optional ?q=, ?action=, ?limit=, ?offset= filtering with pagination envelope.
 func ListAuditLogsHandler(deps AdminDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -275,6 +276,23 @@ func ListAuditLogsHandler(deps AdminDeps) http.HandlerFunc {
 			return
 		}
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		q := strings.TrimSpace(r.URL.Query().Get("q"))
+		action := strings.TrimSpace(r.URL.Query().Get("action"))
+		if q != "" || action != "" || r.URL.Query().Get("paged") == "1" {
+			entries, total, err := deps.DB.ListAuditLogsFiltered(q, action, limit, offset)
+			if err != nil {
+				WriteJSONError(w, http.StatusInternalServerError, "failed to load audit logs")
+				return
+			}
+			WriteJSON(w, http.StatusOK, map[string]any{
+				"entries": entries,
+				"total":   total,
+				"limit":   limit,
+				"offset":  offset,
+			})
+			return
+		}
 		logs, err := deps.DB.ListAuditLogs(limit)
 		if err != nil {
 			WriteJSONError(w, http.StatusInternalServerError, "failed to load audit logs")

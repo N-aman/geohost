@@ -11,7 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -79,6 +79,7 @@ type Engine struct {
 	active          []Alert
 	history         []Alert
 	lastEvaluatedAt time.Time
+	OnRecord        func(Alert)
 }
 
 func NewEngine(webhookURL, webhookSecret string) *Engine {
@@ -287,10 +288,14 @@ func (e *Engine) Snapshot() Snapshot {
 
 func (e *Engine) recordHistory(a Alert) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	e.history = append([]Alert{a}, e.history...)
 	if len(e.history) > maxHistory {
 		e.history = e.history[:maxHistory]
+	}
+	cb := e.OnRecord
+	e.mu.Unlock()
+	if cb != nil {
+		cb(a)
 	}
 }
 
@@ -344,7 +349,7 @@ func (e *Engine) Start(ctx context.Context, gather func() SignalSnapshot) {
 			return
 		case <-initTimer.C:
 			if fired := e.Tick(ctx, gather()); len(fired) > 0 {
-				log.Printf("alerts: %d alert(s) triggered on initial check", len(fired))
+				slog.Warn("alerts triggered on initial check", "count", len(fired))
 			}
 		}
 		for {
@@ -353,7 +358,7 @@ func (e *Engine) Start(ctx context.Context, gather func() SignalSnapshot) {
 				return
 			case <-ticker.C:
 				if fired := e.Tick(ctx, gather()); len(fired) > 0 {
-					log.Printf("alerts: %d alert(s) triggered", len(fired))
+					slog.Warn("alerts triggered", "count", len(fired))
 				}
 			}
 		}
