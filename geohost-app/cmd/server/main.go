@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,6 +24,7 @@ import (
 	gecrypto "geohost/internal/crypto"
 	"geohost/internal/db"
 	"geohost/internal/deploy"
+	"geohost/internal/diag"
 	"geohost/internal/edgeproxy"
 	ghclient "geohost/internal/github"
 	"geohost/internal/handlers"
@@ -32,6 +34,13 @@ import (
 )
 
 func main() {
+	logLevel := new(slog.LevelVar)
+	logLevel.Set(slog.LevelInfo)
+	if strings.EqualFold(os.Getenv("GEOHOST_LOG_LEVEL"), "debug") {
+		logLevel.Set(slog.LevelDebug)
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel})))
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("config error: %v", err)
@@ -86,6 +95,20 @@ func main() {
 	deployer.StartDebugSnapshotReaper(reaperCtx)
 	debugMgr.StartReaper(reaperCtx)
 	database.StartRetentionScheduler(reaperCtx, db.DefaultRetentionPolicy())
+	diag.StartDriftReconciler(reaperCtx, database, 15*time.Minute, nil)
+	if cfg.EnableDocker {
+		runtime.StartFlightRecorder(reaperCtx, func(ev runtime.DockerEvent) {
+			if ev.Action == "oom" || ev.Action == "die" {
+				if cid := ev.Actor.ID; cid != "" {
+					if len(cid) > 12 {
+						cid = cid[:12]
+					}
+					database.RecordAuditLog(nil, "runtime.flight_recorder_"+ev.Action, nil,
+						fmt.Sprintf("container=%s project=%s exit=%s", cid, ev.Actor.Attributes["geohost.project_id"], ev.Actor.Attributes["exitCode"]))
+				}
+			}
+		})
+	}
 
 	backupDir := filepath.Join(filepath.Dir(cfg.DataDir), "backups")
 	if os.Getenv("GEOHOST_BACKUP_DIR") != "" {
@@ -302,7 +325,15 @@ func main() {
 		Cache:   cacheInstance,
 		Runtime: runtimeMgr,
 	}
+	mux.HandleFunc("/api/v1/client-errors", handlers.ClientErrorHandler())
+	mux.HandleFunc("/api/v1/import-config", handlers.ImportConfigHandler())
+	mux.HandleFunc("/api/v1/vibe-audit", handlers.VibeAuditHandler())
+	mux.HandleFunc("/api/v1/cost-receipt", handlers.CostReceiptHandler())
 	mux.HandleFunc("/admin/projects", handlers.RequireAdmin(database, handlers.ListProjectsHandler(adminDeps)))
+	mux.HandleFunc("/admin/doctor", handlers.RequireAdmin(database, handlers.AdminDoctorHandler(adminDeps, backupDir, func() float64 { return readDiskFreePct(cfg.DataDir) })))
+	mux.HandleFunc("/admin/incident-bundle", handlers.RequireAdmin(database, handlers.AdminIncidentBundleHandler(adminDeps, backupDir, func() float64 { return readDiskFreePct(cfg.DataDir) })))
+	mux.HandleFunc("/admin/log-level", handlers.RequireAdmin(database, handlers.AdminLogLevelHandler(logLevel)))
+	mux.HandleFunc("/admin/debug/pprof/", handlers.RequireAdmin(database, handlers.AdminPprofHandler()))
 	mux.HandleFunc("/admin/audit-logs", handlers.RequireAdmin(database, handlers.ListAuditLogsHandler(adminDeps)))
 	mux.HandleFunc("/admin/system-health", handlers.RequireAdmin(database, handlers.SystemHealthHandler(adminDeps)))
 	mux.HandleFunc("/admin/analytics", handlers.RequireAdmin(database, handlers.AdminAnalyticsHandler(database)))
@@ -335,7 +366,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           mux,
+		Handler:           handlers.WideEventMiddleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	edgeSrv := &http.Server{

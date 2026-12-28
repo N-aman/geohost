@@ -1318,8 +1318,9 @@ func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, ui
 			return
 		}
 
-		// Bulk .env paste support
+		// Bulk .env paste support (respects optional scope)
 		if strings.TrimSpace(req.Bulk) != "" {
+			bulkScope := db.NormalizeEnvScope(req.Scope)
 			lines := strings.Split(req.Bulk, "\n")
 			added := 0
 			for _, line := range lines {
@@ -1340,12 +1341,12 @@ func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, ui
 				if err != nil {
 					continue
 				}
-				if err := deps.DB.UpsertEnvVar(p.ID, k, enc, isSecret); err == nil {
+				if err := deps.DB.UpsertEnvVarScoped(p.ID, k, enc, isSecret, bulkScope); err == nil {
 					added++
 				}
 			}
-			deps.DB.RecordAuditLog(&p.ID, "env.bulk_updated", &uid, fmt.Sprintf("count=%d", added))
-			WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "imported": added})
+			deps.DB.RecordAuditLog(&p.ID, "env.bulk_updated", &uid, fmt.Sprintf("count=%d scope=%s", added, bulkScope))
+			WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "imported": added, "scope": bulkScope})
 			return
 		}
 
@@ -1354,9 +1355,11 @@ func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, ui
 			WriteJSONError(w, http.StatusBadRequest, "invalid env key (use A-Z, 0-9, _ starting with letter or _)")
 			return
 		}
-		if cnt, err := deps.DB.CountEnvVars(p.ID); err == nil && cnt >= deps.Cfg.MaxEnvVarsPerProj {
-			WriteJSONError(w, http.StatusForbidden, "environment variable quota reached")
-			return
+		if !envKeyExists(deps.DB, p.ID, key) {
+			if cnt, err := deps.DB.CountEnvVars(p.ID); err == nil && cnt >= deps.Cfg.MaxEnvVarsPerProj {
+				WriteJSONError(w, http.StatusForbidden, "environment variable quota reached")
+				return
+			}
 		}
 		enc, err := deps.Box.Encrypt(req.Value)
 		if err != nil {
@@ -1367,6 +1370,41 @@ func handleProjectEnv(deps APIv1Deps, w http.ResponseWriter, r *http.Request, ui
 		if err := deps.DB.UpsertEnvVarScoped(p.ID, key, enc, isSecret, normScope); err != nil {
 			WriteJSONError(w, http.StatusInternalServerError, "failed saving env var")
 			return
+		}
+		deps.DB.RecordAuditLog(&p.ID, "env.updated", &uid, "key="+key+" scope="+normScope)
+		WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "key": key, "scope": normScope})
+
+	case http.MethodPatch:
+		var req struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+			Scope string `json:"scope"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+			WriteJSONError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		key := strings.TrimSpace(req.Key)
+		if !db.ValidEnvKey(key) {
+			WriteJSONError(w, http.StatusBadRequest, "invalid env key")
+			return
+		}
+		normScope := db.NormalizeEnvScope(req.Scope)
+		if req.Value != "" {
+			enc, err := deps.Box.Encrypt(req.Value)
+			if err != nil {
+				WriteJSONError(w, http.StatusInternalServerError, "encryption failed")
+				return
+			}
+			if err := deps.DB.UpsertEnvVarScoped(p.ID, key, enc, true, normScope); err != nil {
+				WriteJSONError(w, http.StatusInternalServerError, "failed updating env var")
+				return
+			}
+		} else {
+			if err := deps.DB.UpdateEnvVarScope(p.ID, key, normScope); err != nil {
+				WriteJSONError(w, http.StatusNotFound, err.Error())
+				return
+			}
 		}
 		deps.DB.RecordAuditLog(&p.ID, "env.updated", &uid, "key="+key+" scope="+normScope)
 		WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "key": key, "scope": normScope})

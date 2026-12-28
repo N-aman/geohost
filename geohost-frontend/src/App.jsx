@@ -3,6 +3,7 @@ export const APP_VERSION = '2.0.0'
 import React, { useEffect, useState, lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import Navbar from './components/Navbar'
+import ErrorBoundary from './components/ErrorBoundary'
 
 // Code splitting via React.lazy
 const Home = lazy(() => import('./pages/Home.jsx'))
@@ -62,26 +63,28 @@ export default function App() {
     <>
       <ScrollToTop />
       <Navbar />
-      <Suspense fallback={<LoadingFallback />}>
-        <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/explore" element={<Explore />} />
-          <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
-          <Route path="/analytics" element={<RequireAuth><Analytics /></RequireAuth>} />
-          <Route path="/status" element={<Status />} />
-          <Route path="/upload" element={<RequireAuth><Upload /></RequireAuth>} />
-          <Route path="/projects/:id" element={<RequireAuth><ProjectDetail /></RequireAuth>} />
-          <Route path="/settings" element={<RequireAuth><Settings /></RequireAuth>} />
-          <Route path="/admin" element={<Admin />} />
-          <Route path="/admin/login" element={<AdminLogin />} />
-          <Route path="/login" element={<Login />} />
-          <Route path="/privacy" element={<Privacy />} />
-          <Route path="/terms" element={<Terms />} />
-          <Route path="/docs" element={<Docs />} />
-          <Route path="/platform-status" element={<PlatformStatus />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </Suspense>
+      <ErrorBoundary>
+        <Suspense fallback={<LoadingFallback />}>
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/explore" element={<Explore />} />
+            <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
+            <Route path="/analytics" element={<RequireAuth><Analytics /></RequireAuth>} />
+            <Route path="/status" element={<Status />} />
+            <Route path="/upload" element={<RequireAuth><Upload /></RequireAuth>} />
+            <Route path="/projects/:id" element={<RequireAuth><ProjectDetail /></RequireAuth>} />
+            <Route path="/settings" element={<RequireAuth><Settings /></RequireAuth>} />
+            <Route path="/admin" element={<Admin />} />
+            <Route path="/admin/login" element={<AdminLogin />} />
+            <Route path="/login" element={<Login />} />
+            <Route path="/privacy" element={<Privacy />} />
+            <Route path="/terms" element={<Terms />} />
+            <Route path="/docs" element={<Docs />} />
+            <Route path="/platform-status" element={<PlatformStatus />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
+      </ErrorBoundary>
     </>
   )
 }

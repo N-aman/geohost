@@ -28,6 +28,7 @@ export default function Admin() {
   const [statsRange, setStatsRange] = useState('30d')
   const [statsHumansOnly, setStatsHumansOnly] = useState(true)
   const [dynInspect, setDynInspect] = useState(null)
+  const [rejectReason, setRejectReason] = useState('policy violation')
   const [dynLoading, setDynLoading] = useState(false)
   const [selectedProject, setSelectedProject] = useState(null)
   const [fileList, setFileList] = useState([])
@@ -235,15 +236,14 @@ export default function Admin() {
   }
 
   const promptReject = (p) => {
+    setRejectReason('policy violation')
     setModal({
       title: `Reject ${p.subdomain}.geohost.site?`,
       message: 'This will quarantine the project and remove its edge routing entry.',
       confirmLabel: 'Reject Submission',
       isDanger: true,
-      onConfirm: () => {
-        const reason = window.prompt('Optional rejection reason:', 'policy violation') || ''
-        return executeAction('reject', p.id, reason ? { reason } : {})
-      },
+      hasReasonInput: true,
+      projectId: p.id,
     })
   }
 
@@ -315,9 +315,30 @@ export default function Admin() {
           message={modal.message}
           confirmLabel={modal.confirmLabel}
           isDanger={modal.isDanger}
-          onConfirm={modal.onConfirm}
+          onConfirm={() => {
+            if (modal.hasReasonInput) {
+              const reason = rejectReason.trim()
+              return executeAction('reject', modal.projectId, reason ? { reason } : {})
+            }
+            return modal.onConfirm()
+          }}
           onCancel={() => setModal(null)}
-        />
+        >
+          {modal.hasReasonInput && (
+            <label style={{ display: 'block', fontSize: '12px', color: 'var(--text-secondary)' }}>
+              Rejection reason (optional)
+              <input
+                className="form-input"
+                type="text"
+                value={rejectReason}
+                onChange={e => setRejectReason(e.target.value)}
+                placeholder="policy violation"
+                style={{ marginTop: '6px', width: '100%' }}
+                autoFocus
+              />
+            </label>
+          )}
+        </ConfirmModal>
       )}
 
       {/* Admin Masthead */}

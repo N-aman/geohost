@@ -671,6 +671,24 @@ func (d *DB) UpsertEnvVarScoped(projectID int64, key, valueEnc string, isSecret 
 	return err
 }
 
+func (d *DB) UpdateEnvVarScope(projectID int64, key, scope string) error {
+	if !ValidEnvKey(key) {
+		return fmt.Errorf("invalid environment variable key %q", key)
+	}
+	normScope := NormalizeEnvScope(scope)
+	res, err := d.conn.Exec(
+		`UPDATE project_env_vars SET scope = ?, updated_at = CURRENT_TIMESTAMP WHERE project_id = ? AND key = ?`,
+		normScope, projectID, key,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("env var %q not found", key)
+	}
+	return nil
+}
+
 func (d *DB) ListEnvVarMeta(projectID int64) ([]EnvVarMeta, error) {
 	rows, err := d.conn.Query(
 		`SELECT id, key, is_secret, COALESCE(scope, 'both'), updated_at FROM project_env_vars WHERE project_id = ? ORDER BY key ASC`,

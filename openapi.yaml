@@ -1,0 +1,91 @@
+openapi: 3.1.0
+info:
+  title: GeoHost REST API
+  version: 4.0.0
+  description: Control plane, deployments, encrypted env vars, custom domains, edge analytics, and admin diagnostics.
+servers:
+  - url: https://geohost.site
+security:
+  - bearerAuth: []
+  - cookieAuth: []
+paths:
+  /api/v1/status:
+    get:
+      summary: Public platform health snapshot
+      security: []
+      responses:
+        '200': { description: Operational status JSON }
+  /api/v1/projects:
+    get:
+      summary: List caller's projects
+      responses:
+        '200': { description: Project array }
+  /api/v1/projects/{id}/env:
+    get:
+      summary: List encrypted env var metadata (keys & scopes only)
+      responses:
+        '200': { description: EnvVarMeta array }
+    post:
+      summary: Create/update env var or bulk .env paste (supports scope build|runtime|both)
+      responses:
+        '200': { description: Saved }
+    patch:
+      summary: Update env var scope and/or rotate value inline
+      responses:
+        '200': { description: Updated }
+    delete:
+      summary: Delete env var by ?key=
+      responses:
+        '200': { description: Deleted }
+  /api/v1/deploy/git:
+    post:
+      summary: Trigger Git/GitHub deployment (supports Idempotency-Key)
+      responses:
+        '202': { description: Queued }
+  /api/v1/receipt/{subdomain}:
+    get:
+      summary: Fetch Ed25519 signed build receipt
+      security: []
+      responses:
+        '200': { description: Signed build receipt }
+        '404': { description: No signed receipt minted yet }
+  /api/v1/client-errors:
+    post:
+      summary: Ingest sanitized frontend ErrorBoundary reports
+      security: []
+      responses:
+        '202': { description: Accepted }
+  /admin/doctor:
+    get:
+      summary: Run self-diagnostics including DB-vs-Docker drift check
+      responses:
+        '200': { description: DoctorReport }
+  /admin/incident-bundle:
+    get:
+      summary: Export redacted incident bundle zip
+      responses:
+        '200': { description: application/zip }
+  /admin/log-level:
+    get:
+      summary: Get live slog level
+      responses:
+        '200': { description: Current level }
+    post:
+      summary: Update live slog level (debug|info|warn|error)
+      responses:
+        '200': { description: Updated level }
+  /admin/docker-prune:
+    post:
+      summary: Prune unused images, build cache, and non-GeoHost exited containers
+      responses:
+        '200': { description: Prune summary }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Scoped API token (gh_live_...)
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: geohost_session

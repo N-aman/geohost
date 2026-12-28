@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom'
 import StatusBadge from '../components/StatusBadge'
 import Toast from '../components/Toast'
+import ConfirmModal from '../components/ConfirmModal'
 import SandboxTerminal from '../components/SandboxTerminal'
 
 export default function ProjectDetail() {
@@ -88,6 +89,11 @@ export default function ProjectDetail() {
   const [newEnvVal, setNewEnvVal] = useState('')
   const [newEnvScope, setNewEnvScope] = useState('both')
   const [bulkEnv, setBulkEnv] = useState('')
+  const [bulkScope, setBulkScope] = useState('both')
+  const [editingEnvKey, setEditingEnvKey] = useState('')
+  const [editingEnvVal, setEditingEnvVal] = useState('')
+  const [editingEnvScope, setEditingEnvScope] = useState('both')
+  const [confirmState, setConfirmState] = useState(null)
   const [newDomain, setNewDomain] = useState('')
   const [webhookInfo, setWebhookInfo] = useState(null)
   const [settingsForm, setSettingsForm] = useState({})
@@ -430,12 +436,40 @@ export default function ProjectDetail() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ bulk: bulkEnv, is_secret: true }),
+      body: JSON.stringify({ bulk: bulkEnv, is_secret: true, scope: bulkScope }),
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) return setToast({ type: 'error', message: data.error || 'Bulk import failed' })
     setBulkEnv('')
-    setToast({ type: 'success', message: `Imported ${data.imported} encrypted variables` })
+    setToast({ type: 'success', message: `Imported ${data.imported} encrypted variables (${bulkScope})` })
+    loadAll()
+  }
+
+  const handleSaveInlineEnv = async (key) => {
+    const res = await fetch(`/api/v1/projects/${id}/env`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ key, value: editingEnvVal, scope: editingEnvScope }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Failed updating env var' })
+    setEditingEnvKey('')
+    setEditingEnvVal('')
+    setToast({ type: 'success', message: `Updated ${key} (${data.scope})` })
+    loadAll()
+  }
+
+  const handleQuickScopeChange = async (key, scope) => {
+    const res = await fetch(`/api/v1/projects/${id}/env`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ key, scope }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Failed updating scope' })
+    setToast({ type: 'success', message: `Scope for ${key} set to ${data.scope}` })
     loadAll()
   }
 
@@ -480,17 +514,25 @@ export default function ProjectDetail() {
     setToast({ type: 'success', message: 'Cleared recent error buffer.' })
   }
 
-  const handleRestoreBackup = async (backupId, filePath) => {
-    if (!confirm(`Restore Postgres database from snapshot ${filePath}?`)) return
-    const res = await fetch(`/api/v1/projects/${id}/restore-backup`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ backup_id: backupId }),
+  const handleRestoreBackup = (backupId, filePath) => {
+    setConfirmState({
+      title: 'Restore Postgres snapshot?',
+      message: `Restore database from ${filePath}? Existing data will be overwritten.`,
+      confirmLabel: 'Restore Snapshot',
+      isDanger: true,
+      onConfirm: async () => {
+        setConfirmState(null)
+        const res = await fetch(`/api/v1/projects/${id}/restore-backup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ backup_id: backupId }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) return setToast({ type: 'error', message: data.error || 'Restore failed' })
+        setToast({ type: 'success', message: `Restored DB from ${data.file_path}` })
+      },
     })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) return setToast({ type: 'error', message: data.error || 'Restore failed' })
-    setToast({ type: 'success', message: `Restored DB from ${data.file_path}` })
   }
 
   const handleSaveNotifyWebhook = async (e) => {
@@ -656,11 +698,19 @@ export default function ProjectDetail() {
     setToast({ type: 'success', message: 'Webhook secret generated. Copy it now!' })
   }
 
-  const handleDeleteProject = async () => {
-    if (!window.confirm(`Permanently delete ${project.subdomain}? This removes all releases, domains, env vars, sidecar databases, and containers.`)) return
-    const res = await fetch(`/api/v1/projects/${id}`, { method: 'DELETE', credentials: 'include' })
-    if (res.ok) navigate('/dashboard')
-    else setToast({ type: 'error', message: 'Failed deleting project' })
+  const handleDeleteProject = () => {
+    setConfirmState({
+      title: `Permanently delete ${project.subdomain}?`,
+      message: 'This removes all releases, domains, env vars, sidecar databases, and containers. This cannot be undone.',
+      confirmLabel: 'Delete Permanently',
+      isDanger: true,
+      onConfirm: async () => {
+        setConfirmState(null)
+        const res = await fetch(`/api/v1/projects/${id}`, { method: 'DELETE', credentials: 'include' })
+        if (res.ok) navigate('/dashboard')
+        else setToast({ type: 'error', message: 'Failed deleting project' })
+      },
+    })
   }
 
   if (loading) return <div className="inst-main" style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>Loading workspace...</div>
@@ -1373,7 +1423,7 @@ export default function ProjectDetail() {
           <div className="inst-panel">
             <h3 style={{ margin: '0 0 6px 0', fontSize: '15px' }}>Encrypted Environment Variables</h3>
             <p style={{ margin: '0 0 14px 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
-              Encrypted at rest using AES-256-GCM. Values are write-only, injected into container memory, and automatically redacted from build/runtime logs.
+              Encrypted at rest using AES-256-GCM. Values are write-only, redacted from logs, and scoped to <code>build</code> (only during builds, e.g. <code>NEXT_PUBLIC_*</code>), <code>runtime</code> (container memory only, e.g. <code>DATABASE_URL</code>), or <code>both</code>.
             </p>
             <form onSubmit={handleAddEnv} style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr 0.7fr auto', gap: '8px', marginBottom: '16px' }}>
               <input className="form-input" placeholder="DATABASE_URL" value={newEnvKey} onChange={e => setNewEnvKey(e.target.value.toUpperCase())} style={{ fontFamily: 'var(--font-mono)' }} required />
@@ -1389,15 +1439,54 @@ export default function ProjectDetail() {
               <table className="inst-table">
                 <thead><tr><th>Key</th><th>Scope</th><th>Value</th><th>Updated</th><th style={{ textAlign: 'right' }}>Action</th></tr></thead>
                 <tbody>
-                  {envVars.length === 0 ? <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>No environment variables configured.</td></tr> : envVars.map(v => (
-                    <tr key={v.id}>
-                      <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{v.key}</td>
-                      <td><span className="badge" style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', background: 'var(--bg-surface-2)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }}>{v.scope || 'both'}</span></td>
-                      <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>•••••••••••• (AES-256-GCM)</td>
-                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-tertiary)' }}>{new Date(v.updated_at).toLocaleString()}</td>
-                      <td style={{ textAlign: 'right' }}><button onClick={() => handleDeleteEnv(v.key)} className="btn-danger">Delete</button></td>
-                    </tr>
-                  ))}
+                  {envVars.length === 0 ? <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>No environment variables configured.</td></tr> : envVars.map(v => {
+                    const isEditing = editingEnvKey === v.key
+                    return (
+                      <tr key={v.id}>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{v.key}</td>
+                        <td>
+                          <select
+                            className="form-input"
+                            aria-label={`Scope for ${v.key}`}
+                            value={isEditing ? editingEnvScope : (v.scope || 'both')}
+                            onChange={e => isEditing ? setEditingEnvScope(e.target.value) : handleQuickScopeChange(v.key, e.target.value)}
+                            style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', padding: '3px 6px', width: 'auto' }}
+                          >
+                            <option value="both">both</option>
+                            <option value="runtime">runtime</option>
+                            <option value="build">build</option>
+                          </select>
+                        </td>
+                        <td style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>
+                          {isEditing ? (
+                            <input
+                              className="form-input"
+                              type="password"
+                              placeholder="leave blank to keep current value"
+                              value={editingEnvVal}
+                              onChange={e => setEditingEnvVal(e.target.value)}
+                              style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', padding: '4px 8px' }}
+                              autoFocus
+                            />
+                          ) : '•••••••••••• (AES-256-GCM)'}
+                        </td>
+                        <td style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-tertiary)' }}>{new Date(v.updated_at).toLocaleString()}</td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {isEditing ? (
+                            <>
+                              <button type="button" onClick={() => handleSaveInlineEnv(v.key)} className="btn-primary" style={{ marginRight: '6px' }}>Save</button>
+                              <button type="button" onClick={() => { setEditingEnvKey(''); setEditingEnvVal('') }} className="btn-secondary">Cancel</button>
+                            </>
+                          ) : (
+                            <>
+                              <button type="button" onClick={() => { setEditingEnvKey(v.key); setEditingEnvVal(''); setEditingEnvScope(v.scope || 'both') }} className="btn-secondary" style={{ marginRight: '6px' }}>Edit</button>
+                              <button type="button" onClick={() => handleDeleteEnv(v.key)} className="btn-danger">Delete</button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1405,7 +1494,14 @@ export default function ProjectDetail() {
           <div className="inst-panel">
             <h4 style={{ margin: '0 0 8px 0', fontSize: '13px' }}>Bulk Import (.env format)</h4>
             <textarea className="form-input" rows={4} placeholder={'API_KEY=abc123\nNODE_ENV=production'} value={bulkEnv} onChange={e => setBulkEnv(e.target.value)} style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', marginBottom: '10px' }} />
-            <button onClick={handleBulkEnv} disabled={!bulkEnv.trim()} className="btn-secondary">Import Variables</button>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <select className="form-input" aria-label="Bulk import scope" value={bulkScope} onChange={e => setBulkScope(e.target.value)} style={{ width: 'auto', fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
+                <option value="both">scope: both</option>
+                <option value="runtime">scope: runtime</option>
+                <option value="build">scope: build</option>
+              </select>
+              <button onClick={handleBulkEnv} disabled={!bulkEnv.trim()} className="btn-secondary">Import Variables</button>
+            </div>
           </div>
           {envVars.length > 0 && (
             <div className="inst-panel" style={{ borderColor: 'var(--state-danger-border)' }}>
@@ -2068,6 +2164,16 @@ export default function ProjectDetail() {
             <button onClick={handleDeleteProject} className="btn-danger">Delete Project Permanently</button>
           </div>
         </div>
+      )}
+      {confirmState && (
+        <ConfirmModal
+          title={confirmState.title}
+          message={confirmState.message}
+          confirmLabel={confirmState.confirmLabel}
+          isDanger={confirmState.isDanger}
+          onConfirm={confirmState.onConfirm}
+          onCancel={() => setConfirmState(null)}
+        />
       )}
     </div>
   )
