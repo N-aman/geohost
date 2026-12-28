@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version: '1.26.12'
           cache-dependency-path: geohost-app/go.sum
       - name: Vet
         run: go vet ./...
@@ -33,10 +33,10 @@ jobs:
           TOTAL=$(go tool cover -func=cover.out | tail -n1 | awk '{print $3}' | tr -d '%')
           echo "Overall Go statement coverage: ${TOTAL}%"
           awk -v t="$TOTAL" 'BEGIN { if (t+0 < 89.0) { printf "Coverage %.2f%% is below 89.0%% floor!\n", t; exit 1 } }'
-      - name: Vulnerability scan (govulncheck, advisory)
+      - name: Vulnerability scan (govulncheck)
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./... || echo "::warning::govulncheck reported advisories"
+          govulncheck ./...
       - name: Build all binaries
         run: go build ./...
 
@@ -55,7 +55,7 @@ jobs:
           cache-dependency-path: geohost-frontend/package-lock.json
       - run: npm ci
       - run: npm test -- --run
-      - run: npm audit --audit-level=high || echo "::warning::npm audit reported advisories"
+      - run: npm audit --omit=dev --audit-level=high || echo "::warning::npm audit (prod) reported advisories"
       - run: npm run build
 
   scripts:
