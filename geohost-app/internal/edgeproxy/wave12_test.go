@@ -43,7 +43,7 @@ func TestProxyOversizedBeaconWakeErrorsAndStaticEscape(t *testing.T) {
 		px.Runtime = runtime.NewManager(runtime.Config{Enabled: true})
 		_ = database.SetProjectRuntime(pid, "cid-uf", upPort, "paused")
 		p, _ := database.GetProjectDetail(pid)
-		if err := px.wakeContainer(httptest.NewRequest(http.MethodGet, "/", nil).Context(), p); err == nil {
+		if _, err := px.wakeContainer(httptest.NewRequest(http.MethodGet, "/", nil).Context(), p); err == nil {
 			t.Fatal("expected unpause error")
 		}
 	}

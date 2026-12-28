@@ -43,11 +43,11 @@ func TestEdgeProxyCaptureReplayCanaryWakeAndStaticErrors(t *testing.T) {
 		proj.RuntimeContainerID = "cid-wake"
 		proj.RuntimePort = port
 		proj.RuntimeStatus = "sleeping"
-		if err := px.wakeContainer(context.Background(), proj); err != nil {
+		if _, err := px.wakeContainer(context.Background(), proj); err != nil {
 			t.Fatalf("wakeContainer sleeping: %v", err)
 		}
 		proj.RuntimeStatus = "paused"
-		if err := px.wakeContainer(context.Background(), proj); err != nil {
+		if _, err := px.wakeContainer(context.Background(), proj); err != nil {
 			t.Fatalf("wakeContainer paused: %v", err)
 		}
 	}

@@ -93,7 +93,7 @@ func TestProxyRetryBackoffCanaryAutoRollbackEgressTripAndSingleflight(t *testing
 			defer wg.Done()
 			wctx, wcancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer wcancel()
-			_ = px.wakeContainer(wctx, p)
+			_, _ = px.wakeContainer(wctx, p)
 		}()
 	}
 	wg.Wait()

@@ -23,7 +23,7 @@ func TestWave14EdgeProxyRemainingBranches(t *testing.T) {
 	px.wakeMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	if err := px.wakeContainer(ctx, p); err == nil {
+	if _, err := px.wakeContainer(ctx, p); err == nil {
 		t.Fatal("expected context timeout waiting on singleflight")
 	}
 	close(wc.done)
