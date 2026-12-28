@@ -64,6 +64,8 @@ export default function PlatformStatus() {
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
             <Link to="/docs" className="btn-secondary">Documentation</Link>
             <Link to="/status" className="btn-secondary">Check a Specific Site</Link>
+            <a href="/api/v1/status" className="btn-secondary" target="_blank" rel="noreferrer">JSON Feed</a>
+            <a href="https://github.com/N-aman/geohost/blob/main/docs/sla.md" className="btn-secondary" target="_blank" rel="noreferrer">SLO / SLA Targets</a>
           </div>
         </div>
       )}

@@ -119,6 +119,8 @@ export default function Docs() {
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
           <Link to="/upload" className="btn-primary">Deploy a Project →</Link>
           <Link to="/platform-status" className="btn-secondary">Live Platform Status</Link>
+          <a href="https://github.com/N-aman/geohost/blob/main/openapi.yaml" className="btn-secondary" target="_blank" rel="noreferrer">OpenAPI 3.1 Spec</a>
+          <a href="https://github.com/N-aman/geohost/tree/main/docs/runbooks" className="btn-secondary" target="_blank" rel="noreferrer">Ops Runbooks</a>
         </div>
       </div>
     </div>
