@@ -19,11 +19,18 @@ func TestDetectDriftAndDoctorBundle(t *testing.T) {
 	}
 	defer database.Close()
 
-	uid, err := database.CreateUser("ops@example.com", "hash", true)
+	uid, err := database.CreatePasswordUser("ops@example.com", "Sup3rStr0ng!Pass", "Ops")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid, err := database.CreateProject(uid, "alpha", "Alpha", "dynamic", "geohost/app-1:2", 10, 1, 100, "approved")
+	pid, err := database.CreateProject(db.CreateProjectParams{
+		OwnerID:     &uid,
+		Subdomain:   "alpha",
+		ProjectType: "dynamic",
+		SourceType:  "github",
+		Status:      "approved",
+		ScanScore:   100,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
