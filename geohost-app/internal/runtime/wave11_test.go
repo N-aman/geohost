@@ -52,13 +52,18 @@ func TestTunnelRoundTripEgressAndCrashLoopWindows(t *testing.T) {
 	if ok, _, st := cl.ShouldAllowRestart(1); !ok || st.State != "closed" {
 		t.Fatalf("expected reset to closed after window, got ok=%v st=%+v", ok, st)
 	}
-	// Trip open, then advance past nextRetryAt -> allows retry in "open" state
+	// Trip open, advance past 5m backoff (before 30m openTTL) -> allows retry in "open" state
 	for i := 0; i < 6; i++ {
 		cl.RecordFailure(2, context.DeadlineExceeded)
 	}
-	now = now.Add(2 * time.Hour)
+	now = now.Add(6 * time.Minute)
 	if ok, _, st := cl.ShouldAllowRestart(2); !ok || st.State != "open" {
 		t.Fatalf("expected allow in open state after backoff, got ok=%v st=%+v", ok, st)
+	}
+	// Advance past openTTL -> stale open circuit expires to "closed"
+	now = now.Add(2 * time.Hour)
+	if ok, _, st := cl.ShouldAllowRestart(2); !ok || st.State != "closed" {
+		t.Fatalf("expected closed after openTTL expiry, got ok=%v st=%+v", ok, st)
 	}
 
 	// 3) Egress policy with fake iptables -S returning existing rule line to delete
