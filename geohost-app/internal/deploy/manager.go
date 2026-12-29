@@ -47,6 +47,7 @@ type Manager struct {
 	subs      map[int64][]chan string
 	logBuf    map[int64]*strings.Builder
 	redactors map[int64]*redact.Redactor
+	cancels   map[int64]context.CancelFunc
 }
 
 func NewManager(
@@ -75,7 +76,35 @@ func NewManager(
 		subs:       make(map[int64][]chan string),
 		logBuf:     make(map[int64]*strings.Builder),
 		redactors:  make(map[int64]*redact.Redactor),
+		cancels:    make(map[int64]context.CancelFunc),
 	}
+}
+
+// CancelDeployment cancels an active in-flight deployment context immediately.
+func (m *Manager) CancelDeployment(deployID int64) bool {
+	m.subsMu.Lock()
+	fn, ok := m.cancels[deployID]
+	if ok {
+		delete(m.cancels, deployID)
+	}
+	m.subsMu.Unlock()
+	if ok && fn != nil {
+		fn()
+		m.emitLog(deployID, "Deployment canceled by user request.")
+	}
+	return ok
+}
+
+func (m *Manager) registerCancel(deployID int64, fn context.CancelFunc) {
+	m.subsMu.Lock()
+	m.cancels[deployID] = fn
+	m.subsMu.Unlock()
+}
+
+func (m *Manager) clearCancel(deployID int64) {
+	m.subsMu.Lock()
+	delete(m.cancels, deployID)
+	m.subsMu.Unlock()
 }
 
 func (m *Manager) setRedactor(deployID int64, env map[string]string) {
@@ -533,7 +562,11 @@ func (m *Manager) DeployFromGitAsync(project *db.ProjectDetail, deployID int64, 
 		defer func() { <-m.buildSem }()
 
 		ctx, cancel := context.WithTimeout(context.Background(), m.Cfg.BuildTimeout+90*time.Second)
-		defer cancel()
+		m.registerCancel(deployID, cancel)
+		defer func() {
+			m.clearCancel(deployID)
+			cancel()
+		}()
 
 		targetURL := fmt.Sprintf("%s/projects/%d", m.Cfg.PublicURL, project.ID)
 		reportGH := func(state, desc string) {
@@ -727,7 +760,11 @@ func (m *Manager) DeployDynamicAsync(project *db.ProjectDetail, deployID int64, 
 		defer func() { <-m.buildSem }()
 
 		ctx, cancel := context.WithTimeout(context.Background(), m.Cfg.BuildTimeout+90*time.Second)
-		defer cancel()
+		m.registerCancel(deployID, cancel)
+		defer func() {
+			m.clearCancel(deployID)
+			cancel()
+		}()
 
 		_ = m.DB.UpdateDeploymentStatus(deployID, "building", "", "", 100, "", fileSize, false)
 		detected := runtime.DetectProject(sourceDir)

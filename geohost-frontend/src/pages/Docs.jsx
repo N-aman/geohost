@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import SandboxLaunchPanel from '../components/SandboxLaunchPanel'
 
 const TOML_EXAMPLE = `[build]
 install = "npm ci"
@@ -89,6 +90,7 @@ export default function Docs() {
       </section>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <SandboxLaunchPanel />
         <div className="inst-panel">
           <h3 style={{ margin: '0 0 8px 0', fontSize: '15px' }}>1. One-Click Starter Templates</h3>
           {msg && (

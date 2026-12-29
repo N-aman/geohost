@@ -1703,9 +1703,13 @@ func DeploymentRouterHandler(deps APIv1Deps) http.HandlerFunc {
 				WriteJSONError(w, http.StatusConflict, "deployment is already terminal: "+dep.Status)
 				return
 			}
+			killed := false
+			if deps.Deployer != nil {
+				killed = deps.Deployer.CancelDeployment(dep.ID)
+			}
 			_ = deps.DB.UpdateDeploymentStatus(dep.ID, "canceled", "", "Canceled by user", 0, "", 0, true)
-			deps.DB.RecordAuditLog(&dep.ProjectID, "deploy.canceled", &uid, fmt.Sprintf("deploy=%d", dep.ID))
-			WriteJSON(w, http.StatusOK, map[string]any{"canceled": true, "deployment_id": dep.ID})
+			deps.DB.RecordAuditLog(&dep.ProjectID, "deploy.canceled", &uid, fmt.Sprintf("deploy=%d killed_ctx=%v", dep.ID, killed))
+			WriteJSON(w, http.StatusOK, map[string]any{"canceled": true, "deployment_id": dep.ID, "killed_inflight": killed})
 			return
 		}
 		if len(parts) == 2 && parts[1] == "diagnose" {

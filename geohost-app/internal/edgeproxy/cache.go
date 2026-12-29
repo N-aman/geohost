@@ -142,7 +142,9 @@ func MatchesIfNoneMatch(ifNoneMatch, etag string) bool {
 	return false
 }
 
-// InvalidateProject drops all cached assets belonging to projectID.
+// InvalidateProject drops non-immutable cached entries for projectID while
+// retaining content-addressed /_next/static/* and /assets/* chunks for their TTL
+// grace window (Zero-Drop Skew Protection during rolling deploys).
 func (c *AssetCache) InvalidateProject(prefix string) {
 	if c == nil {
 		return
@@ -150,9 +152,14 @@ func (c *AssetCache) InvalidateProject(prefix string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for k, v := range c.entries {
-		if strings.HasPrefix(k, prefix) {
-			c.total -= int64(len(v.body))
-			delete(c.entries, k)
+		if !strings.HasPrefix(k, prefix) {
+			continue
 		}
+		pathPart := strings.TrimPrefix(k, prefix)
+		if strings.HasPrefix(pathPart, "/_next/static/") || strings.HasPrefix(pathPart, "/assets/") {
+			continue // keep hashed build chunks warm across deploy cutovers
+		}
+		c.total -= int64(len(v.body))
+		delete(c.entries, k)
 	}
 }

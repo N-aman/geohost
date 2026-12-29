@@ -94,6 +94,7 @@ func main() {
 	deployer.StartCronScheduler(reaperCtx)
 	deployer.StartDebugSnapshotReaper(reaperCtx)
 	debugMgr.StartReaper(reaperCtx)
+	handlers.StartSandboxReaper(reaperCtx, database, cfg.DataDir)
 	database.StartRetentionScheduler(reaperCtx, db.DefaultRetentionPolicy())
 	diag.StartDriftReconciler(reaperCtx, database, 15*time.Minute, nil)
 	if cfg.EnableDocker {
@@ -337,6 +338,8 @@ func main() {
 	mux.HandleFunc("/api/v1/status", handlers.PublicPlatformStatusHandler(database, runtimeMgr))
 	mux.HandleFunc("/api/v1/status.xml", handlers.PublicStatusRSSHandler(database, cfg.PublicURL))
 	mux.HandleFunc("/api/v1/templates", handlers.PublicTemplatesHandler())
+	mux.HandleFunc("/api/v1/sandbox", withRateLimit(ratelimit.NewIPLimiter(10, 0.2), handlers.SandboxCreateHandler(database, box, cfg.DataDir, cfg.BaseDomain, cfg.PublicURL, scannerInstance)))
+	mux.HandleFunc("/api/v1/sandbox/claim", handlers.RequireAuth(database, handlers.SandboxClaimHandler(database, box)))
 	mux.HandleFunc("/api/v1/bug-share/", handlers.PublicBugShareHandler(database, box))
 	mux.HandleFunc("/api/v1/account/2fa", handlers.RequireAuth(database, handlers.AccountTOTPStatusHandler(database)))
 	mux.HandleFunc("/api/v1/account/2fa/setup", handlers.RequireAuth(database, handlers.AccountTOTPSetupHandler(database, box)))

@@ -10,6 +10,7 @@ import (
 	"geohost/internal/auth2fa"
 	gecrypto "geohost/internal/crypto"
 	"geohost/internal/db"
+	"geohost/internal/notify"
 )
 
 func sessionCookieValue(r *http.Request) string {
@@ -280,7 +281,17 @@ func PasswordResetRequestHandler(database *db.DB) http.HandlerFunc {
 			return
 		}
 		if uid, err := database.FindUserIDByEmail(req.Email); err == nil && uid > 0 {
-			_, _ = database.CreateAuthToken(uid, "password_reset", 30*time.Minute)
+			if rawTok, cErr := database.CreateAuthToken(uid, "password_reset", 30*time.Minute); cErr == nil {
+				smtpCfg := notify.LoadSMTPConfigFromEnv()
+				base := strings.TrimRight(os.Getenv("GEOHOST_PUBLIC_URL"), "/")
+				if base == "" {
+					base = "https://geohost.site"
+				}
+				go func(to, tok string) {
+					_ = smtpCfg.SendText(to, "Reset your GeoHost password",
+						"Use this one-time token (expires in 30 minutes) to reset your GeoHost password:\n\n"+tok+"\n\n"+base+"/login\n")
+				}(strings.TrimSpace(req.Email), rawTok)
+			}
 			database.RecordAuditLog(nil, "account.password_reset_requested", &uid, "")
 		}
 		// Always return identical response to prevent user enumeration.
@@ -338,10 +349,17 @@ func EmailVerifyRequestHandler(database *db.DB) http.HandlerFunc {
 			WriteJSONError(w, http.StatusServiceUnavailable, "SMTP email delivery is not configured on this server (set GEOHOST_SMTP_HOST and GEOHOST_SMTP_FROM)")
 			return
 		}
-		_, err := database.CreateAuthToken(uid, "email_verify", 24*time.Hour)
+		rawTok, err := database.CreateAuthToken(uid, "email_verify", 24*time.Hour)
 		if err != nil {
 			WriteJSONError(w, http.StatusInternalServerError, "could not create token")
 			return
+		}
+		if u, uErr := database.GetUserByID(uid); uErr == nil && u != nil && u.Email != "" {
+			smtpCfg := notify.LoadSMTPConfigFromEnv()
+			go func(to, tok string) {
+				_ = smtpCfg.SendText(to, "Verify your GeoHost email",
+					"Use this one-time verification token (expires in 24 hours):\n\n"+tok+"\n")
+			}(u.Email, rawTok)
 		}
 		database.RecordAuditLog(nil, "account.email_verify_requested", &uid, "")
 		WriteJSON(w, http.StatusOK, map[string]any{"sent": true})

@@ -1,0 +1,21 @@
+# Optional external observability profile (VictoriaLogs single-node, ~64-128 MB RAM).
+# NOT enabled by default on the 1-vCPU Oracle VM to preserve RAM for user apps.
+# Usage: docker compose -f docker-compose.observability.yml up -d
+services:
+  victorialogs:
+    image: victoriametrics/victoria-logs:latest
+    container_name: geohost-victorialogs
+    restart: unless-stopped
+    command:
+      - "-storageDataPath=/vlogs"
+      - "-retentionPeriod=14d"
+      - "-memory.allowedPercent=15"
+    ports:
+      - "127.0.0.1:9428:9428"
+    volumes:
+      - victorialogs-data:/vlogs
+    mem_limit: 192m
+    cpus: 0.25
+
+volumes:
+  victorialogs-data:
