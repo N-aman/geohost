@@ -74,8 +74,8 @@ func SandboxCreateHandler(database *db.DB, box *gecrypto.SecretBox, dataDir, bas
 		}
 
 		if sc != nil {
-			rep := sc.ScanDirectory(outDir)
-			if rep.Decision == "AUTO_REJECT" || rep.Score < 70 {
+			rep, sErr := sc.ScanDirectory(outDir)
+			if sErr != nil || rep.Decision == "AUTO_REJECT" || rep.Score < 70 {
 				_ = os.RemoveAll(outDir)
 				_ = database.DeleteProjectForce(pid)
 				WriteJSONError(w, http.StatusUnprocessableEntity, "sandbox failed safety audit")
