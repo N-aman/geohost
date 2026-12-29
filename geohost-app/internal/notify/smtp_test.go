@@ -27,4 +27,11 @@ func TestSMTPConfigAndGuards(t *testing.T) {
 	if err := cfg2.SendText("a@b.com", "bad\nsubject", "body"); err == nil {
 		t.Fatal("expected subject injection rejection")
 	}
+	// Dial unreachable loopback port with auth configured exercises PlainAuth + SendMail path
+	t.Setenv("GEOHOST_SMTP_USER", "u")
+	t.Setenv("GEOHOST_SMTP_PASS", "p")
+	cfg3 := LoadSMTPConfigFromEnv()
+	if err := cfg3.SendText("a@b.com", "hello", "body"); err == nil {
+		t.Fatal("expected connection error on closed port")
+	}
 }

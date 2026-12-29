@@ -8,7 +8,7 @@ func TestAssetCacheSkewProtectionRetainsHashedChunks(t *testing.T) {
 	c.Set("7:/assets/app-xyz.css", []byte("css"), "text/css", "public, immutable", `"2"`)
 	c.Set("7:/index.html", []byte("<html>"), "text/html", "public, max-age=60", `"3"`)
 
-	c.InvalidateProject("7:")
+	c.InvalidateForRollingDeploy("7:")
 
 	if _, ok := c.Get("7:/_next/static/chunk-abc.js"); !ok {
 		t.Fatal("expected /_next/static/ chunk to survive rolling deploy invalidation")
@@ -19,4 +19,6 @@ func TestAssetCacheSkewProtectionRetainsHashedChunks(t *testing.T) {
 	if _, ok := c.Get("7:/index.html"); ok {
 		t.Fatal("expected non-immutable /index.html to be evicted on deploy invalidation")
 	}
+	var nilCache *AssetCache
+	nilCache.InvalidateForRollingDeploy("7:")
 }
