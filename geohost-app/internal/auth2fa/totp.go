@@ -67,20 +67,28 @@ func CodeAt(secret string, t time.Time) (string, error) {
 
 // Verify checks code against secret with ±1 step (±30s) clock-skew tolerance in constant time.
 func Verify(secret, code string, now time.Time) bool {
+	_, ok := VerifyStep(secret, code, now)
+	return ok
+}
+
+// VerifyStep checks code against secret with ±1 step (±30s) clock-skew tolerance
+// in constant time and returns the matched RFC 6238 timestep counter for replay prevention.
+func VerifyStep(secret, code string, now time.Time) (int64, bool) {
 	c := strings.TrimSpace(code)
 	if len(c) != 6 {
-		return false
+		return 0, false
 	}
 	for _, skew := range []time.Duration{-periodSeconds * time.Second, 0, periodSeconds * time.Second} {
-		want, err := CodeAt(secret, now.Add(skew))
+		ts := now.Add(skew)
+		want, err := CodeAt(secret, ts)
 		if err != nil {
-			return false
+			return 0, false
 		}
 		if hmac.Equal([]byte(want), []byte(c)) {
-			return true
+			return ts.Unix() / periodSeconds, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 // GenerateRecoveryCodes returns n random single-use recovery codes and their SHA-256 hex hashes.

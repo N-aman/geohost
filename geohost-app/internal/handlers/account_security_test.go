@@ -57,12 +57,36 @@ func TestAccount2FASessionsExportDeleteAndBugShare(t *testing.T) {
 		t.Fatalf("expected 2FA prompt, got %d %s", rrNo.Code, rrNo.Body.String())
 	}
 
-	// Login with valid TOTP succeeds
-	loginOK := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"email":"alice@example.com","password":"password123","totp_code":"`+code+`"}`))
+	// Replaying the exact same TOTP code used to enable 2FA must be rejected.
+	loginReplay := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"email":"alice@example.com","password":"password123","totp_code":"`+code+`"}`))
+	rrReplay := httptest.NewRecorder()
+	LoginHandlerWith2FA(d, box)(rrReplay, loginReplay)
+	if rrReplay.Code != http.StatusUnauthorized || !strings.Contains(rrReplay.Body.String(), "already used") {
+		t.Fatalf("expected replay rejection 401, got %d %s", rrReplay.Code, rrReplay.Body.String())
+	}
+
+	// Login with next-window TOTP succeeds and advances the replay step.
+	nextCode, _ := auth2fa.CodeAt(setupResp.Secret, time.Now().Add(30*time.Second))
+	loginOK := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"email":"alice@example.com","password":"password123","totp_code":"`+nextCode+`"}`))
 	rrOK := httptest.NewRecorder()
 	LoginHandlerWith2FA(d, box)(rrOK, loginOK)
 	if rrOK.Code != http.StatusOK {
 		t.Fatalf("expected 2FA login 200, got %d %s", rrOK.Code, rrOK.Body.String())
+	}
+
+	// Recovery code succeeds once and fails on reuse.
+	recCode := setupResp.RecoveryCodes[0]
+	loginRec := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"email":"alice@example.com","password":"password123","totp_code":"`+recCode+`"}`))
+	rrRec := httptest.NewRecorder()
+	LoginHandlerWith2FA(d, box)(rrRec, loginRec)
+	if rrRec.Code != http.StatusOK {
+		t.Fatalf("expected recovery code login 200, got %d %s", rrRec.Code, rrRec.Body.String())
+	}
+	loginRecReuse := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"email":"alice@example.com","password":"password123","totp_code":"`+recCode+`"}`))
+	rrRecReuse := httptest.NewRecorder()
+	LoginHandlerWith2FA(d, box)(rrRecReuse, loginRecReuse)
+	if rrRecReuse.Code != http.StatusUnauthorized {
+		t.Fatalf("expected recovery code reuse rejected, got %d %s", rrRecReuse.Code, rrRecReuse.Body.String())
 	}
 
 	// Status, Sessions, Export

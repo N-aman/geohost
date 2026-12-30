@@ -33,12 +33,57 @@ jobs:
           TOTAL=$(go tool cover -func=cover.out | tail -n1 | awk '{print $3}' | tr -d '%')
           echo "Overall Go statement coverage: ${TOTAL}%"
           awk -v t="$TOTAL" 'BEGIN { if (t+0 < 90.0) { printf "Coverage %.2f%% is below 90.0%% floor!\n", t; exit 1 } }'
+      - name: Integration tests (full server, CLI, doctor, MCP, SMTP)
+        run: go test -race -count=1 -v ./cmd/server ./cmd/geohost-cli ./cmd/geohost-doctor ./cmd/geohost-mcp
       - name: Vulnerability scan (govulncheck)
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
       - name: Build all binaries
         run: go build ./...
+
+  docker-integration:
+    name: Docker Runtime Integration Test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: geohost-app
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: geohost-app/go.sum
+      - name: Build, run, probe, inspect, and stop real container
+        run: go test -v -count=1 -tags docker_integration ./internal/runtime -run TestDockerContainerBuildRunProbeAndStop
+
+  e2e-browser:
+    name: Playwright Browser E2E (Real Server + Frontend)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: geohost-app/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: geohost-frontend/package-lock.json
+      - name: Build Go server binary
+        working-directory: geohost-app
+        run: go build -o geohost-e2e ./cmd/server
+      - name: Build Vite production frontend
+        working-directory: geohost-frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Install Playwright & run full browser E2E
+        run: |
+          npm --prefix /tmp/pw install --no-save playwright
+          /tmp/pw/node_modules/.bin/playwright install chromium
+          NODE_PATH=/tmp/pw/node_modules node e2e/geohost.mjs
 
   frontend:
     name: Vitest, Audit & Vite Production Build

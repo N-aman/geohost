@@ -58,7 +58,7 @@ func (d *DB) GetUserTOTP(userID int64) (*UserTOTPState, error) {
 func (d *DB) SetUserTOTPSecret(userID int64, encSecret string, recoveryHashes []string) error {
 	raw, _ := json.Marshal(recoveryHashes)
 	_, err := d.conn.Exec(
-		`UPDATE users SET totp_secret_enc = ?, totp_recovery_hashes = ?, totp_enabled = 0 WHERE id = ?`,
+		`UPDATE users SET totp_secret_enc = ?, totp_recovery_hashes = ?, totp_enabled = 0, totp_last_step = 0 WHERE id = ?`,
 		encSecret, string(raw), userID,
 	)
 	return err
@@ -67,13 +67,27 @@ func (d *DB) SetUserTOTPSecret(userID int64, encSecret string, recoveryHashes []
 func (d *DB) EnableUserTOTP(userID int64, enabled bool) error {
 	if !enabled {
 		_, err := d.conn.Exec(
-			`UPDATE users SET totp_enabled = 0, totp_secret_enc = '', totp_recovery_hashes = '[]' WHERE id = ?`,
+			`UPDATE users SET totp_enabled = 0, totp_secret_enc = '', totp_recovery_hashes = '[]', totp_last_step = 0 WHERE id = ?`,
 			userID,
 		)
 		return err
 	}
 	_, err := d.conn.Exec(`UPDATE users SET totp_enabled = 1 WHERE id = ?`, userID)
 	return err
+}
+
+// ClaimTOTPStep atomically records step for userID only if it is strictly newer
+// than the last accepted RFC 6238 timestep, preventing replay within the skew window.
+func (d *DB) ClaimTOTPStep(userID, step int64) (bool, error) {
+	res, err := d.conn.Exec(
+		`UPDATE users SET totp_last_step = ? WHERE id = ? AND COALESCE(totp_last_step, 0) < ?`,
+		step, userID, step,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // ConsumeTOTPRecoveryCode verifies and permanently removes a single-use recovery code hash.

@@ -135,8 +135,20 @@ func loginHandlerInternal(database *db.DB, box *gecrypto.SecretBox, adminOnly bo
 					return
 				}
 				secret, dErr := box.Decrypt(st.SecretEnc)
-				okCode := dErr == nil && auth2fa.Verify(secret, req.TOTPCode, time.Now())
-				if !okCode {
+				step, okCode := int64(0), false
+				if dErr == nil {
+					step, okCode = auth2fa.VerifyStep(secret, req.TOTPCode, time.Now())
+				}
+				if okCode {
+					claimed, cErr := database.ClaimTOTPStep(userID, step)
+					if cErr != nil || !claimed {
+						WriteJSON(w, http.StatusUnauthorized, map[string]any{
+							"error":        "Two-factor code already used; wait for the next code.",
+							"requires_2fa": true,
+						})
+						return
+					}
+				} else {
 					used, _ := database.ConsumeTOTPRecoveryCode(userID, req.TOTPCode)
 					if !used {
 						WriteJSON(w, http.StatusUnauthorized, map[string]any{

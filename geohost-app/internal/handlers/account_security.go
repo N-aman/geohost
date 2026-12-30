@@ -106,7 +106,12 @@ func AccountTOTPEnableHandler(database *db.DB, box *gecrypto.SecretBox) http.Han
 			return
 		}
 		secret, err := box.Decrypt(st.SecretEnc)
-		if err != nil || !auth2fa.Verify(secret, req.Code, time.Now()) {
+		if err != nil {
+			WriteJSONError(w, http.StatusUnauthorized, "invalid 6-digit verification code")
+			return
+		}
+		step, ok := auth2fa.VerifyStep(secret, req.Code, time.Now())
+		if !ok {
 			WriteJSONError(w, http.StatusUnauthorized, "invalid 6-digit verification code")
 			return
 		}
@@ -114,6 +119,7 @@ func AccountTOTPEnableHandler(database *db.DB, box *gecrypto.SecretBox) http.Han
 			WriteJSONError(w, http.StatusInternalServerError, "could not enable 2FA")
 			return
 		}
+		_, _ = database.ClaimTOTPStep(uid, step)
 		database.RecordAuditLog(nil, "account.2fa_enabled", &uid, "")
 		WriteJSON(w, http.StatusOK, map[string]any{"enabled": true})
 	}
@@ -142,8 +148,17 @@ func AccountTOTPDisableHandler(database *db.DB, box *gecrypto.SecretBox) http.Ha
 		}
 		if st.Enabled && st.SecretEnc != "" {
 			secret, dErr := box.Decrypt(st.SecretEnc)
-			okCode := dErr == nil && auth2fa.Verify(secret, req.Code, time.Now())
-			if !okCode {
+			step, okCode := int64(0), false
+			if dErr == nil {
+				step, okCode = auth2fa.VerifyStep(secret, req.Code, time.Now())
+			}
+			if okCode {
+				claimed, cErr := database.ClaimTOTPStep(uid, step)
+				if cErr != nil || !claimed {
+					WriteJSONError(w, http.StatusUnauthorized, "2FA code already used; wait for the next code")
+					return
+				}
+			} else {
 				used, _ := database.ConsumeTOTPRecoveryCode(uid, req.Code)
 				if !used {
 					WriteJSONError(w, http.StatusUnauthorized, "valid 2FA code or recovery code required")

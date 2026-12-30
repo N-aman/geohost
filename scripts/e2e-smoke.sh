@@ -36,6 +36,13 @@ check "admin CSRF blocked 401" "401" "$(curl -sS -o /dev/null -w '%{http_code}' 
 check "admin alerts auth 401" "401" "$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/admin/alerts")"
 check "admin backups auth 401" "401" "$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/admin/backups")"
 check "admin metrics auth 401" "401" "$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/admin/metrics")"
+check "admin doctor auth 401" "401" "$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/admin/doctor")"
+check "admin ops-events auth 401" "401" "$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/admin/ops-events")"
+check "admin incidents auth 401" "401" "$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/admin/incidents")"
+check "public status json 200" "200" "$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/api/v1/status")"
+check "public status rss 200" "200" "$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/api/v1/status.xml")"
+check "public templates 200" "200" "$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/api/v1/templates")"
+check "password reset fails closed 503" "503" "$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"email":"x@example.com"}' "${BASE_URL}/auth/password-reset/request")"
 check "project config auth 401" "401" "$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/api/v1/projects/1/config")"
 check "public badge SVG 200" "200" "$(curl -sS -o /dev/null -w '%{http_code}' "${BASE_URL}/api/v1/badge/bloomberg-terminal.svg")"
 RECEIPT_CODE=$(curl -sS -o /tmp/gh_receipt.json -w '%{http_code}' "${BASE_URL}/api/v1/receipt/bloomberg-terminal")

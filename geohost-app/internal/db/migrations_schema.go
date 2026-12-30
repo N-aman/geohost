@@ -111,5 +111,12 @@ CREATE TABLE IF NOT EXISTS bug_share_links (
 CREATE INDEX IF NOT EXISTS idx_bug_share_project ON bug_share_links(project_id, created_at DESC);
 `,
 		},
+		{
+			Version: 5,
+			Name:    "totp_replay_protection",
+			UpSQL: `
+ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;
+`,
+		},
 	}
 }

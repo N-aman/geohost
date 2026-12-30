@@ -4,6 +4,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 export default function AdminLogin() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [totpCode, setTotpCode] = useState('')
+  const [needs2FA, setNeeds2FA] = useState(false)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const navigate = useNavigate()
@@ -16,15 +18,25 @@ export default function AdminLogin() {
     setSubmitting(true)
 
     try {
-      const res = await fetch('/login', {
+      const payload = {
+        email: email.trim(),
+        password,
+        ...(totpCode.trim() ? { totp_code: totpCode.trim() } : {}),
+      }
+      const res = await fetch('/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify(payload),
       })
 
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Authentication rejected')
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        if (data?.requires_2fa) {
+          setNeeds2FA(true)
+        }
+        throw new Error(data?.error || 'Authentication rejected')
+      }
 
       if (!data.is_admin) {
         throw new Error('Access denied: Account does not have administrative privileges.')
@@ -128,6 +140,22 @@ export default function AdminLogin() {
               required
             />
           </div>
+
+          {needs2FA && (
+            <div>
+              <label style={{ display: 'block', fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                2FA CODE (OR RECOVERY CODE)
+              </label>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="123456"
+                value={totpCode}
+                onChange={e => setTotpCode(e.target.value)}
+                required
+              />
+            </div>
+          )}
 
           <button
             type="submit"

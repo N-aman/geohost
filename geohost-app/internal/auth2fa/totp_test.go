@@ -24,6 +24,10 @@ func TestTOTPGenerateVerifyAndSkew(t *testing.T) {
 	if !Verify(secret, code, now) {
 		t.Fatal("expected exact code to verify")
 	}
+	step, ok := VerifyStep(secret, code, now)
+	if !ok || step != now.Unix()/30 {
+		t.Fatalf("expected step %d ok=true, got step=%d ok=%v", now.Unix()/30, step, ok)
+	}
 	if !Verify(secret, code, now.Add(25*time.Second)) {
 		t.Fatal("expected +25s skew to verify")
 	}
