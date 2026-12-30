@@ -14,7 +14,7 @@ jobs:
       run:
         working-directory: geohost-app
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.12'
@@ -49,7 +49,7 @@ jobs:
       run:
         working-directory: geohost-app
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.12'
@@ -61,7 +61,7 @@ jobs:
     name: Playwright Browser E2E (Real Server + Frontend)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.12'
@@ -92,7 +92,7 @@ jobs:
       run:
         working-directory: geohost-frontend
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -107,5 +107,5 @@ jobs:
     name: Shell Script Syntax Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - run: bash -n scripts/e2e-smoke.sh scripts/geohost-backup.sh scripts/install-cli.sh scripts/deploy-with-rollback.sh scripts/backup-restore-drill.sh
