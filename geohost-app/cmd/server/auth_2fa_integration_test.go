@@ -144,10 +144,7 @@ func TestFullUserAndAdmin2FALifecycle(t *testing.T) {
 	}
 
 	// 7. Admin 2FA login via /admin/login works end-to-end.
-	adminID, err := env.app.DB.CreateAdminUser("admin@example.test", "adminpass1234", "Root Admin")
-	if err != nil {
-		t.Fatalf("create admin: %v", err)
-	}
+	adminID := env.createAdmin("admin@example.test", "adminpass1234", "Root Admin")
 	aSecret, _ := auth2fa.GenerateSecret()
 	encSecret, _ := env.app.Box.Encrypt(aSecret)
 	_, hashes, _ := auth2fa.GenerateRecoveryCodes(4)

@@ -79,11 +79,26 @@ func deployCmd(host, token string, args []string) {
 	subdomain := fs.String("subdomain", "", "target subdomain (required)")
 	projType := fs.String("type", "static", "project type: static or dynamic")
 	private := fs.Bool("private", false, "hide site from public Explore gallery")
-	_ = fs.Parse(args)
+	// Go's flag.FlagSet stops parsing at the first positional arg, so move flags
+	// ahead of positional args to honor the documented `deploy <dir> --subdomain <name>` syntax.
+	var flagArgs, posArgs []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") {
+			flagArgs = append(flagArgs, a)
+			if (a == "--subdomain" || a == "-subdomain" || a == "--type" || a == "-type") && i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
+		} else {
+			posArgs = append(posArgs, a)
+		}
+	}
+	_ = fs.Parse(flagArgs)
 
 	dir := "."
-	if fs.NArg() > 0 {
-		dir = fs.Arg(0)
+	if len(posArgs) > 0 {
+		dir = posArgs[0]
 	}
 	if *subdomain == "" {
 		fatal("--subdomain is required")

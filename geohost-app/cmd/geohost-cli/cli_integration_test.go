@@ -78,8 +78,8 @@ func TestCLIBinaryAgainstMockAPI(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true,"keys":["FOO"]}`))
 		case r.URL.Path == "/api/v1/projects/1/env/FOO":
 			_, _ = w.Write([]byte(`{"ok":true}`))
-		case r.URL.Path == "/api/v1/projects/1/breaker":
-			_, _ = w.Write([]byte(`{"state":"closed"}`))
+		case r.URL.Path == "/api/v1/projects/1/systems":
+			_, _ = w.Write([]byte(`{"breaker":{"state":"closed"}}`))
 		default:
 			http.NotFound(w, r)
 		}

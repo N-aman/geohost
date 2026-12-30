@@ -66,15 +66,13 @@ func TestUserDeployApproveResolveBadgeAndSandboxFlow(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !contains(body, "smoke-static-app") {
 		t.Fatalf("projects list: %d %s", resp.StatusCode, body)
 	}
-	resp, body = env.doJSON(http.MethodGet, "/status/smoke-static-app", nil, nil)
+	resp, body = env.doJSON(http.MethodGet, fmt.Sprintf("/status/%d", projID), nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status lookup: %d %s", resp.StatusCode, body)
 	}
 
-	// 3. Admin approves project; cross-origin CSRF mutation must be blocked with 403.
-	if _, err := env.app.DB.CreateAdminUser("ops@example.test", "opspass12345", "Ops"); err != nil {
-		t.Fatal(err)
-	}
+	// 3. Admin CSRF guard blocks cross-origin mutations (403); clean static site auto-approved.
+	env.createAdmin("ops@example.test", "opspass12345", "Ops")
 	resp, body = env.doJSON(http.MethodPost, "/admin/login", map[string]string{
 		"email":    "ops@example.test",
 		"password": "opspass12345",
@@ -88,9 +86,21 @@ func TestUserDeployApproveResolveBadgeAndSandboxFlow(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 CSRF block, got %d", resp.StatusCode)
 	}
-	resp, body = env.doJSON(http.MethodPost, "/admin/approve", map[string]any{"project_id": projID}, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("admin approve: %d %s", resp.StatusCode, body)
+	if dep1["status"] == "pending" {
+		resp, body = env.doJSON(http.MethodPost, "/admin/approve", map[string]any{"project_id": projID}, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("admin approve: %d %s", resp.StatusCode, body)
+		}
+	} else {
+		// Already auto-approved: test suspend -> unsuspend admin lifecycle!
+		resp, body = env.doJSON(http.MethodPost, "/admin/suspend", map[string]any{"project_id": projID, "reason": "integration check"}, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("admin suspend: %d %s", resp.StatusCode, body)
+		}
+		resp, body = env.doJSON(http.MethodPost, "/admin/unsuspend", map[string]any{"project_id": projID}, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("admin unsuspend: %d %s", resp.StatusCode, body)
+		}
 	}
 
 	// 4. Resolve endpoint returns 200 for approved static site and sets path header.

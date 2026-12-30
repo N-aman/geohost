@@ -106,6 +106,18 @@ func (e *testEnv) doJSON(method, path string, body any, headers map[string]strin
 	return resp, data
 }
 
+func (e *testEnv) createAdmin(email, password, name string) int64 {
+	e.t.Helper()
+	uid, err := e.app.DB.CreatePasswordUser(email, password, name)
+	if err != nil {
+		e.t.Fatalf("create admin user %s: %v", email, err)
+	}
+	if _, err := e.app.DB.Conn().Exec(`UPDATE users SET is_admin = 1 WHERE id = ?`, uid); err != nil {
+		e.t.Fatalf("promote admin %s: %v", email, err)
+	}
+	return uid
+}
+
 func (e *testEnv) newClient() *http.Client {
 	e.t.Helper()
 	jar, _ := cookiejar.New(nil)
